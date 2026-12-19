@@ -1,0 +1,229 @@
+# Avaliação do harness à luz de "Harness Engineering" — Symbiote 0.8.24
+
+Data: 2026-12-18 · Commit analisado: `04d74bd` (main) · Escopo: leitura do código em `src/symbiote` e dos documentos de arquitetura. Nada foi executado.
+
+O critério é o artigo `docs/harness-engineering.md`, que organiza o estudo de um harness em dez temas e defende uma tese: um harness deve ter a menor estrutura que os dados justificam.
+
+## Resumo
+
+O Symbiote é forte no que o artigo chama de controle: permissões, aprovação, custo e skills. É fraco na etapa que o artigo põe antes de todas, a medição. Ele registra muito, mas o que mede é esforço (motivo de parada, iterações, falhas de tool), não resultado. A pilha de autoevolução otimiza essa medida.
+
+Seis pontos pesam mais:
+
+1. O score automático não olha o resultado da tarefa.
+2. O benchmark confere quais tools foram chamadas, não o que foi obtido, e não há conjunto de tarefas no repositório.
+3. O evolver ativa prompts novos sem passar por benchmark, e o rollback compara médias sem considerar variância.
+4. O progresso de `long_run` fica em memória até o encerramento da sessão.
+5. Uma tool que estoura o tempo continua rodando, e não há chave de idempotência para chamadas de tool.
+6. A defesa contra prompt injection é uma instrução ao modelo, aplicada a uma única origem de conteúdo.
+
+## Como foi feito
+
+- **Leitura de código**, tema por tema, com busca dirigida. Li por inteiro `core/scoring.py`, `harness/benchmark.py`, `core/turn_record.py`, `runners/loop_control.py` e `runners/response_validator.py`, e trechos de `runners/chat.py`, `runners/long_run.py`, `runners/subagent.py`, `environment/policies.py`, `environment/tools.py`, `harness/evolver.py` e do esquema em `adapters/storage/sqlite.py`.
+- **Documentos:** `docs/arch-01-structural.md`, `docs/arch-02-execution.md`, `docs/arch-03-memory.md` e `docs/HARNESS_EVOLUTION.md`.
+- **Sem execução.** Nenhum teste, benchmark ou sessão foi rodado. Todo achado abaixo é de leitura.
+
+Limites desta avaliação:
+
+- A leitura por subagentes foi tentada e falhou por cota do provedor. A cobertura é a de uma pessoa só e é parcial.
+- Não li `core/kernel.py` inteiro (3,7 mil linhas), `core/context.py` nem `browser/`.
+- Não cruzei os achados com `reports/2026-11-13_relatorio-melhorias.md`. Pode haver sobreposição com itens já tratados.
+- Não tive acesso a dados de uso. Onde digo que não há medida que justifique um mecanismo, falo do que está no repositório.
+
+Legenda: **L** = lido no código, com referência. **I** = inferência a partir do que foi lido. **N** = não encontrei, com a busca feita.
+
+## Quadro por tema
+
+| Tema do artigo | Situação |
+| --- | --- |
+| 1. Avaliação e rastreamento | Fraco em resultado, forte em contabilidade |
+| 2. Ciclo de execução e verificação | Ciclo forte; verificação só em `long_run` |
+| 3. Ferramentas: desenho e descoberta | Forte |
+| 4. Engenharia de contexto | Parcial |
+| 5. Segurança e controle humano | Forte em permissão, fraco em injection |
+| 6. Instruções e skills | Forte |
+| 7. Memória | Parcial |
+| 8. Estado, falhas e durabilidade | Parcial |
+| 9. Concorrência | Adequado |
+| 10. Custo e portabilidade de modelos | Forte em custo |
+
+## 1. Avaliação e rastreamento
+
+O artigo pede dois instrumentos: um conjunto de tarefas que diga se uma mudança melhorou o harness, e um trace que diga por quê.
+
+**O que existe**
+
+- Cada chamada ao modelo vira uma linha em `llm_usage`, com finalidade, provedor, modelo, tokens de cache e tempo (`adapters/storage/sqlite.py:662-678`). Isso permite atribuir custo e latência por componente, que é uma das perguntas do artigo. **L**
+- `execution_traces` guarda os passos de cada loop: tool, parâmetros, sucesso, erro e tempo (`runners/base.py:14-33`). `audit_log` guarda parâmetros e resultado de cada chamada de tool (`sqlite.py:131-140`). **L**
+- `turn_contexts` registra quais memórias, conhecimentos e skills entraram no contexto de cada turno (`core/turn_record.py:23-45`). **L**
+
+**O que falta**
+
+- **O score não olha o resultado.** `compute_auto_score` combina motivo de parada, número de iterações e taxa de falha de tools (`core/scoring.py:83-118`). Um turno sem tools recebe 0,8 fixo (`scoring.py:65-71`). Nenhuma parte confere se o objetivo foi atingido. **L**
+- **Menos iterações valem mais.** Uma conclusão em até 3 iterações vale 1,0, e acima de 10 vale 0,5 (`scoring.py:104-112`). O artigo trata o número de passos como diagnóstico, comparável só entre configurações com a mesma taxa de conclusão. **L**
+- **O benchmark confere chamadas, não resultados.** Os graders são `tool_called`, `param_match` e `custom` (`harness/benchmark.py:170-208`). O `custom` permite um critério de resultado, mas recebe só o trace. **L**
+- **O benchmark não mede variação.** Cada tarefa roda uma vez. Não há repetição, intervalo de confiança nem comparação pareada entre duas configurações (`benchmark.py:120-148`). **L**
+- **Não há conjunto de tarefas.** `BenchmarkRunner` e `BenchmarkTask` só aparecem na documentação e em `tests/unit/test_benchmark.py` (busca por `BenchmarkRunner|BenchmarkTask|run_suite` no repositório). O único workflow de CI é `.gitea/workflows/staging-deploy.yml`. **N**
+- **O contexto enviado não é gravado.** `turn_contexts` guarda ids e uma estimativa de tokens, não o prompt (`sqlite.py:525-534`). Não encontrei gravação do texto do modelo em cada rodada do loop. **N**
+- **Não há exportação de traces.** Busca por `opentelemetry|otel|langfuse|langsmith` em `src` e `pyproject.toml` sem resultado. **N**
+
+## 2. Ciclo de execução e verificação
+
+**O que existe**
+
+- O `LoopController` tem quatro condições de parada: limite de iterações, repetição após sucesso, ping-pong entre duas chamadas e três falhas seguidas da mesma tool (`runners/loop_control.py:88-129`). **L**
+- A janela de ping-pong foi escolhida a partir de análise de logs, com os casos descartados documentados no código (`loop_control.py:25-41`). É o tipo de justificativa que o artigo pede. **L**
+- Toda parada injeta uma mensagem para o modelo produzir a resposta final (`loop_control.py:131-156`). **L**
+- Há teto de gasto por turno em tokens e em chamadas, incluindo o que foi delegado (`core/turn_record.py:113-125`), e hooks antes e depois de tool e de turno (`core/hooks.py:33-64`). **L**
+- Em `long_run`, um avaliador separado julga cada bloco, e uma conferência determinística compara as contagens afirmadas no texto com as chamadas de tool bem-sucedidas (`runners/long_run.py:1054-1102`). O veredito do avaliador prevalece sobre a declaração do executor (`long_run.py:449-452`). **L**
+
+**O que falta**
+
+- **No modo `brief` a verificação é de formato.** O `response_validator` detecta resposta vazia e chamada de tool vazada como texto (`runners/response_validator.py:38-55`). Não há checagem de que o turno fez o que diz ter feito. **L**
+- **O avaliador de `long_run` é opcional.** Ele só roda quando o symbiote tem `evaluator_prompt` (`long_run.py:408-410`). **L**
+- **Os dois indicadores do artigo não são agregados.** O percentual de execuções encerradas por limite sai de `execution_traces.stop_reason`, e a taxa de afirmações que não passam na conferência sai do `long_run`. Não vi relatório que some qualquer um dos dois. **N**
+
+## 3. Ferramentas: desenho e descoberta
+
+**O que existe**
+
+- Autorização negada por padrão (`environment/policies.py:209-212`). **L**
+- Três modos de carregamento: `full`, `index` e `semantic` (`core/models.py:202`). No modo `index` o modelo vê nomes e descrições e busca o schema com `get_tool_schema` (`runners/chat.py:2188` em diante). **L**
+- Descoberta, autorização e execução são passos separados: `visible_descriptors` decide o que o modelo vê, `PolicyGate.check` decide o que pode rodar. **L**
+- Chamadas paralelas compartilham um prazo único, de modo que N chamadas lentas custam um timeout e não N (`environment/tools.py:790-791`). **L**
+
+**O que falta**
+
+- **A dica de erro é genérica.** Toda falha de tool recebe o mesmo texto: "Analyze the error above and try a different approach" (`policies.py:65-70`). O artigo pergunta se mensagens que sugerem a correção reduzem tentativas; uma dica fixa não sugere nada e custa tokens em toda falha. **L**
+
+## 4. Engenharia de contexto
+
+**O que existe**
+
+- Três camadas de compactação, todas determinísticas, sem chamada ao modelo: corte por resultado, resumo dos passos antigos após N rodadas e compactação por pressão de orçamento (`runners/chat.py:1732-1961`). **L**
+- A troca mais recente nunca é resumida, com o motivo registrado no código: o modelo ainda não leu esses resultados, e escondê-los o faz repetir tools com efeito externo (`chat.py:1869-1873`). **L**
+- Um corte de resultado gera aviso em log com o parâmetro a ajustar (`chat.py:1947-1954`). **L**
+
+**O que falta**
+
+- **A compactação perde conteúdo sem detecção.** Cada passo antigo vira uma linha de até 200 caracteres (`chat.py:1794`), ou só "tool → ok/error" sob pressão de orçamento (`chat.py:1906`). Não há checagem de que o modelo precisava do que foi cortado. **L**
+- **Resultados grandes são cortados, não movidos.** Não encontrei caminho que grave um resultado volumoso em arquivo ou artefato e deixe uma referência no contexto. **N**
+- **A ordem do prompt de sistema pode custar cache.** A ordem é persona, tools, contexto do host, memórias recuperadas, conhecimento e skills (`chat.py:2188` em diante). As memórias recuperadas mudam a cada turno e ficam antes do histórico. Quando o recall muda, o prefixo muda, e o histórico que vem depois não é reaproveitado. **I**
+- A inferência acima pode ser conferida sem mudar código: `llm_usage` já tem `cache_read_tokens` e `prompt_tokens` por chamada.
+
+## 5. Segurança e controle humano
+
+**O que existe**
+
+- Uma sessão pode estreitar as próprias tools, e essa lista é conferida antes de qualquer outra regra (`policies.py:194-198`). **L**
+- Tools têm nível de risco e podem exigir aprovação. Com `requires_approval` e sem callback instalado, a chamada é recusada em vez de rodar (`environment/descriptors.py:20-30`). **L**
+- A aprovação pode ser adiada: o pedido é gravado, o turno termina e nenhum processo fica ocupado. Os parâmetros são apagados quando o pedido é resolvido ou expira (`core/approvals.py:1-18`). Segundo `docs/arch-02-execution.md`, política e tool guard são conferidos de novo na resolução. **L**
+- A memória é particionada por usuário final, e por padrão as sessões de usuários finais não alimentam tuner, evolver nem dream (`docs/arch-03-memory.md`, seção `subject_key`). **L**
+- Há proteção contra SSRF em `security/network.py`, com testes dedicados. **L**
+
+**O que falta**
+
+- **A marcação de conteúdo externo cobre uma origem.** `_wrap_external_content` é chamada em um único ponto, a resposta de HTTP tools (`environment/tools.py:1304`). Não encontrei marcação em `browser/` nem em `mcp/`. **N**
+- **A marcação é uma instrução.** O aviso pede ao modelo que trate o conteúdo como dado (`tools.py:1103`). Pelo argumento do próprio artigo, isso é probabilístico e não substitui um mecanismo.
+- **Não há conjunto de testes de ataque.** A busca por `injection` em `tests/` só encontra a injeção de mensagens do loop. **N**
+- **O `bash` não é sandbox.** O próprio código diz que a raiz configurada fixa onde o comando começa e não isola nada (`tools.py:1456-1457`). **L**
+- **A origem da memória não distingue conteúdo externo.** `MemoryEntry.source` aceita `user`, `system`, `reflection` e `inference` (`core/models.py:143`). Não verifiquei se resultado de tool chega à consolidação; se chegar, entra sem marca.
+- **O aprendizado cruzado copia texto de prompt entre symbiotes.** O critério é sobreposição de tools e score de pelo menos 0,7 (`harness/cross_learning.py:56`, `121-126`). Não vi checagem de dono ou de host. Só roda quando o host chama. **L**
+
+## 6. Instruções e skills
+
+**O que existe**
+
+- Skills com carregamento progressivo: o resumo fica no contexto e o corpo é lido por `skill_view`. **L**
+- Skills criadas pelo agente nascem em quarentena (`skills/usage.py:123`), e a origem da escrita é rastreada (`core/provenance.py`). **L**
+- Há ciclo de vida: ativa → parada após 30 dias sem uso → arquivada após mais 60, com `pinned` para proteger (`dream/phases.py:78-79`, `skills/usage.py:13-18`). **L**
+- Revisões tiram um retrato imutável de persona, configuração e conhecimento, e uma sessão pode ficar presa a ele (`docs/arch-02-execution.md`). **L**
+
+**O que falta**
+
+- **`use_count` mede carregamento.** Ele sobe quando o corpo da skill é lido (`skills/usage.py:18`). O artigo distingue uso de utilidade e pede a diferença de conclusão com e sem a skill. Não há essa medida. **L**
+- Não verifiquei a regra de precedência entre fontes de instrução (host, symbiote, sessão).
+
+## 7. Memória
+
+**O que existe**
+
+- Tipos e categorias de memória, partição por usuário final, exclusão lógica e fases de `prune` e `reconcile` no dream para o que ficou obsoleto ou contraditório. **L**
+- Recall por sobreposição de termos, importância e recência, sem embeddings (`memory/recall.py:116-132`). É simples e responde a uma das perguntas do artigo pelo lado barato. **L**
+
+**O que falta**
+
+- **O recall se reforça.** Recuperar uma memória atualiza `last_used_at`, e a recência entra no score. Uma memória recuperada com frequência resiste ao decaimento, tenha sido útil ou não. **L**
+- **Não há medida de precisão.** `turn_contexts` já registra quais memórias entraram em cada turno, o que dá a amostra para rotular. Ninguém a rotula. **N**
+
+## 8. Estado, falhas e durabilidade
+
+**O que existe**
+
+- Estado em SQLite ou Postgres, com migrações versionadas. **L**
+- Trava de sessão com prazo e tomada por outra réplica quando expira (`core/session_lock.py:165-197`). **L**
+- Mensagens anexadas pelo host têm chave de idempotência durável (`sqlite.py:834-843`). **L**
+- Retry de chamada ao modelo com backoff, decidido pelo status do provedor e nunca pelo texto do erro (`runners/chat.py:1603-1650`). **L**
+
+**O que falta**
+
+- **O progresso de `long_run` vive em memória.** Os resultados dos blocos ficam em uma lista local (`runners/long_run.py:454`), e o handoff fica em um dicionário do kernel até o `close_session` (`core/kernel.py:373-379`, `2676`). Um processo encerrado no meio perde quais blocos terminaram. **L**
+- Existe um callback por bloco concluído (`long_run.py:456-457`), então um host pode gravar o progresso por conta própria. O kernel não grava.
+- **Uma tool que estoura o tempo continua rodando.** O aviso em log diz isso (`environment/policies.py:56-62`). O modelo recebe erro de timeout e pode chamar de novo. **L**
+- **Não há idempotência para chamadas de tool.** A busca por `idempot` em `src` só encontra as mensagens do host. Somado ao item anterior, uma ação externa pode ser executada duas vezes. **N**
+- Não verifiquei o modo `continuous`, que é onde a durabilidade mais importa.
+
+## 9. Concorrência
+
+- A delegação abre uma sessão isolada e devolve só o texto da resposta (`runners/subagent.py:272-295`). **L**
+- Há limite de profundidade por cadeia, e a sub-sessão herda usuário final, revisão e lista de tools da sessão que delegou (`subagent.py:152-159`, `228-241`). **L**
+- O consumo do delegado é somado ao turno que delegou (`core/turn_record.py:56-66`). **L**
+- Não há comparação entre execução sequencial e paralela. Os dados para fazê-la existem em `llm_usage.root_session_id`. **N**
+
+## 10. Custo e portabilidade de modelos
+
+- O custo é contado em tokens por chamada e por finalidade, sem preço e sem depender de gateway. **L**
+- Há modelos auxiliares para evolução e para resolução semântica (`core/kernel.py:505`, `3426`). **L**
+- O acoplamento ao provedor está no adapter: `provider_options` passa opções como `cache_control` sem que o núcleo as conheça (`adapters/llm/symgateway.py:140-146`). É o acoplamento escolhido e localizado que o artigo recomenda. **L**
+- O indicador principal do artigo, custo por objetivo concluído, não pode ser calculado hoje, porque "concluído" não é medido (tema 1).
+
+## À luz da tese do artigo
+
+O artigo dá três critérios para manter um mecanismo: uma falha medida o justifica, o ganho sobrevive à ablação, e ele pode ser removido.
+
+O repositório tem evolver de prompts, tuner de parâmetros, aprendizado cruzado, evolver estrutural e um dream de cinco fases. Todos podem ser desligados, o que atende ao terceiro critério. Não encontrei no repositório medida que atenda aos dois primeiros para nenhum deles.
+
+O caso mais delicado é o evolver:
+
+- A proposta é validada por regras de forma: tamanho, linhas `CRITICAL` preservadas e ausência de código (`harness/evolver.py:326-352`).
+- A versão nova fica ativa de imediato (`evolver.py:236`).
+- O rollback exige 50 sessões e uma queda de média acima de 0,05 (`evolver.py:43-44`, `254-307`).
+- A comparação é entre duas médias, sem variância. Se o desvio padrão do score for 0,3, o erro padrão de uma média de 50 sessões é de cerca de 0,04, e uma diferença de 0,05 entre duas médias fica dentro do ruído. **I**
+- A média que decide é a do score do tema 1, que não olha resultado.
+
+## Recomendações, em ordem
+
+1. **Dar ao benchmark um critério de resultado.** Um grader que receba a resposta final e o estado depois da tarefa, repetições por tarefa, intervalo de confiança e comparação pareada entre duas configurações. Montar de 20 a 50 tarefas a partir de sessões reais.
+2. **Condicionar o evolver a esse benchmark.** Uma versão nova só fica ativa se não piorar o conjunto de tarefas. Até o benchmark existir, manter o evolver desligado por padrão.
+3. **Gravar o resultado de cada bloco de `long_run` ao terminar,** e oferecer chave de idempotência às tools com efeito externo.
+4. **Montar um conjunto de testes de prompt injection** e marcar conteúdo externo em todas as origens de tool, relatando a taxa de ataque junto com a taxa de conclusão.
+5. **Medir a taxa de acerto de cache por finalidade** com os dados que `llm_usage` já tem, antes de mexer na ordem do prompt de sistema.
+6. **Oferecer a gravação do contexto enviado,** opcional por symbiote, para que uma falha possa ser explicada sem reexecutar.
+
+Todas as recomendações são genéricas para a engine e nenhuma depende de um host ou de gateway.
+
+## Não verificado
+
+- Precedência entre fontes de instrução.
+- Modo `continuous`.
+- Se resultado de tool chega à consolidação de memória.
+- Se aprovações síncronas ficam registradas de modo que se possa calcular a fração negada.
+- `core/context.py`, `browser/` e a maior parte de `core/kernel.py`.
+
+## Adendo: o que mudou depois desta leitura
+
+Escrito no mesmo dia, ao começar a recomendação 1.
+
+- **O benchmark estava quebrado contra um kernel real.** `BenchmarkRunner.run_task` lia `kernel._last_trace`, atributo que o kernel não tem mais (os testes `test_harness_foundations.py` e `test_trace_per_session.py` afirmam que ele não existe). O trace vinha sempre vazio, e toda tarefa `tool_called` ou `param_match` recebia nota zero. O teste unitário passava porque usava um kernel falso que tinha o atributo. Isso agrava o achado do tema 1: o instrumento não media nem as chamadas de tool.
+- **A recomendação 1 foi implementada** no branch `agent/benchmark-resultado`: grader de resultado, `summarize` e `compare_paired` em `src/symbiote/harness/benchmark.py`, e um conjunto de 20 tarefas em `tests/benchmark/`, com testes offline que conferem os critérios de cada tarefa.
+- **A execução contra um modelo real ainda não aconteceu.** A chave disponível é roteada para uma conta de provedor sem cota, qualquer que seja o modelo pedido. Nenhum número deste relatório vem de execução.
