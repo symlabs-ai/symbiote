@@ -369,3 +369,20 @@ A equipe conferiu o relato no código do `main` e nas linhas gravadas no banco d
 - **Ordem de correção proposta por ela:** descartar `cache_control` nas pernas que não são da Anthropic; depois colocar o ponto de cache no fim do prompt de sistema; a marca por bloco fica para quando houver demanda.
 
 Isso reforça a decisão de não mapear `prompt_caching` para `cache_control` no adapter enquanto o gateway não descartar a opção por perna. A estimativa de 87% é um teto: supõe sessões com o mesmo prefixo chegando a menos de cinco minutos uma da outra.
+
+### Quanto do prompt de sistema se repete entre sessões
+
+A equipe do SymGateway perguntou quanto do prompt de sistema é idêntico entre sessões e se essa parte vem primeiro, porque a entrada de cache vale para o prefixo inteiro até o ponto de cache. Era também a inferência do tema 4 que faltava testar.
+
+Medição offline, em cópias dos dois bancos locais, com modelo falso: para cada symbiote, uma sessão nova para cada uma das 15 mensagens de usuário mais recentes do próprio banco, e o prompt de sistema montado em cada uma.
+
+| Banco | Sessões novas | Prompts de sistema distintos | Parte idêntica no início |
+| --- | --- | --- | --- |
+| SymTalk, com `context_budget=16000` | 15 | 12 | 20.038 de 20.641 caracteres (97%) |
+| demo | 15 | 9 | 10.950 de 11.162 caracteres (98%) |
+
+- **A parte fixa vem primeiro e é quase tudo.** Persona e tools abrem o prompt e somam 97% a 98% dele. O que varia é a seção de memórias, no fim, com 100 a 1.400 caracteres.
+- **Mesmo assim o prompt inteiro quase nunca se repete.** As memórias são escolhidas pela mensagem do usuário, então 12 de 15 sessões no SymTalk e 9 de 15 na demo têm um prompt de sistema diferente. Com um único ponto de cache no fim do prompt de sistema, só as sessões restantes poderiam ler do cache.
+- **O ponto de cache precisa ficar antes das memórias.** Há dois caminhos: o Symbiote tirar do prompt de sistema o que varia (contexto do host, memórias e conhecimento), ou o gateway aceitar a marca por bloco.
+
+Limites: são dois bancos locais, sem o contexto que o host injeta por turno. Com o `context_budget` padrão de 4.000 tokens, a persona do SymTalk ocupa o orçamento sozinha, as memórias são cortadas e o prompt fica idêntico nas 15 sessões; não sei qual orçamento o host usa.
