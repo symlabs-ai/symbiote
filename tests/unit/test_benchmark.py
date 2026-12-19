@@ -328,6 +328,7 @@ class TestRealKernel:
         assert result.score == 1.0
         assert result.stop_reason == "end_turn"
         assert result.response == "done"
+        assert result.usage["llm_calls"] == 2
 
     def test_outcome_grader_reads_reply_and_changed_state(self, tmp_path: Path) -> None:
         kernel, symbiote_id, saved = _kernel_with_tool(tmp_path, "saved 7")

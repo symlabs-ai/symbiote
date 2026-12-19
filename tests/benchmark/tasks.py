@@ -543,12 +543,18 @@ class Run:
 
 
 def build_run(
-    spec: TaskSpec, workdir: Path, llm: Any, **kernel_config: Any
+    spec: TaskSpec,
+    workdir: Path,
+    llm: Any,
+    *,
+    environment: dict[str, Any] | None = None,
+    **kernel_config: Any,
 ) -> Run:
     """A kernel of its own for one run of ``spec``, with the shop's tools.
 
-    ``kernel_config`` goes to ``KernelConfig``: it is how a run differs from
-    another when two configurations are compared.
+    ``kernel_config`` goes to ``KernelConfig`` and ``environment`` to the
+    symbiote's ``EnvironmentConfig``: they are how a run differs from another
+    when two configurations are compared.
     """
     kernel_config.setdefault("db_path", workdir / "symbiote.db")
     kernel_config.setdefault("skills_root", workdir / "skills")
@@ -568,7 +574,9 @@ def build_run(
             ),
             handler,
         )
-    kernel.environment.configure(symbiote_id=symbiote.id, tools=list(TOOLS))
+    kernel.environment.configure(
+        symbiote_id=symbiote.id, tools=list(TOOLS), **(environment or {})
+    )
     task = BenchmarkTask(
         id=spec.id,
         description=spec.prompt,

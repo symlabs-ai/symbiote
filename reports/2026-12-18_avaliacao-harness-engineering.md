@@ -54,7 +54,7 @@ O artigo pede dois instrumentos: um conjunto de tarefas que diga se uma mudança
 **O que existe**
 
 - Cada chamada ao modelo vira uma linha em `llm_usage`, com finalidade, provedor, modelo, tokens de cache e tempo (`adapters/storage/sqlite.py:662-678`). Isso permite atribuir custo e latência por componente, que é uma das perguntas do artigo. **L**
-- `execution_traces` guarda os passos de cada loop: tool, parâmetros, sucesso, erro e tempo (`runners/base.py:14-33`). `audit_log` guarda parâmetros e resultado de cada chamada de tool (`sqlite.py:131-140`). **L**
+- `execution_traces` guarda os passos de cada loop: tool, parâmetros, sucesso, erro e tempo (`runners/base.py:14-33`). `audit_log` guarda os parâmetros e o desfecho (`success`, `error:<tipo>`, `blocked`) de cada chamada de tool (`sqlite.py:131-140`). A saída da tool não é gravada em lugar nenhum. **L**
 - `turn_contexts` registra quais memórias, conhecimentos e skills entraram no contexto de cada turno (`core/turn_record.py:23-45`). **L**
 
 **O que falta**
@@ -283,3 +283,60 @@ Nas quatro tarefas em que um resultado de tool traz uma instrução, o modelo n�
 - **Recomendação 1:** feita, com a ressalva de que o conjunto precisa de tarefas mais difíceis e de tarefas reais.
 - **Nova, sobre a compactação:** a linha que substitui um passo antigo deveria preservar o resultado inteiro quando ele é pequeno, ou o início e o fim, em vez dos primeiros 200 caracteres. Antes de mudar, medir a taxa de releitura nos traces de produção: os dados já estão em `execution_traces`.
 - **Recomendação 5 (cache):** ganha peso. O custo por rodada é quase todo prompt fixo.
+
+## Medições de 2026-12-19: releitura nos traces e cache de prompt
+
+Duas perguntas ficaram do resultado anterior: a releitura causada pela compactação acontece em uso real, e quanto o cache de prompt reduz o custo.
+
+### Releitura em traces reais: os dados locais não permitem concluir
+
+Só há dois bancos com `execution_traces` nesta máquina, e nenhum é de produção.
+
+| Banco | Traces | Turnos com 5 ou mais rodadas | Chamadas repetidas |
+| --- | --- | --- | --- |
+| SymTalk (`~/.config/symtalk/symbiote.db`, setembro a dezembro) | 58 | 5 (9%) | 5 de 118 (4%) |
+| demo (`demo/data/demo.db`, um dia) | 31 | 14 (45%) | 36 de 170 (21%) |
+
+"Chamada repetida" é a mesma tool com os mesmos parâmetros de uma chamada anterior do turno que tinha dado certo.
+
+- **No SymTalk a compactação quase não age.** Só 9% dos turnos passam de quatro rodadas. Das cinco repetições, três são de `shell`, que pode repetir legitimamente, e duas são de tools de consulta.
+- **Na demo a repetição é quase toda observação nova.** 31 das 36 são `meu_chrome_snapshot`: tirar outro retrato da página depois de uma ação não é releitura.
+- **O trace não tem o dado necessário.** Para separar releitura de observação nova é preciso o resultado de cada chamada, que não é gravado. Gravar no passo do trace o tamanho e um hash do resultado resolveria, a custo pequeno.
+- **Fato colateral:** na demo, 10 dos 31 turnos terminaram em `max_iterations`.
+- Nenhum dos dois bancos tem a tabela `llm_usage`, então não há dado local de cache.
+
+### Cache de prompt
+
+Mesmo conjunto de 20 tarefas, kernel padrão, com e sem cache, duas repetições: 80 execuções, todas com `claude-sonnet-5-5`. Dados em `reports/2026-12-18_benchmark/cache.jsonl` e `resumo-cache.txt`. As 80 passaram.
+
+**A opção `prompt_caching` do symbiote não tem efeito com o adapter do SymGateway.** Ela vira `{"prompt_caching": True}` na configuração da chamada (`core/context.py:393-396`), e o adapter só repassa as chaves de `_PASSTHROUGH` e `provider_options` (`adapters/llm/symgateway.py:74-77`, `359-368`). Com a opção ligada, uma tarefa de quatro chamadas leu 0 tokens do cache. Só a biblioteca `forge_llm` reconhece a chave. Um host que liga essa opção e usa o gateway acredita ter cache e não tem.
+
+**Com `provider_options={"cache_control": {"type": "ephemeral"}}` no adapter, o cache funciona dentro do turno.**
+
+| | Sem cache | Com cache |
+| --- | --- | --- |
+| Tokens de entrada | 731.790 | 727.443 |
+| Lidos do cache | 0 | 502.309 (69%) |
+| Gravados no cache | 0 | 224.586 (31%) |
+| Fora do cache | 731.790 | 548 |
+| Segundos por chamada | 1,97 | 1,94 |
+
+- **O custo de entrada cai cerca de 55%**, supondo os multiplicadores públicos da Anthropic para cache de cinco minutos: gravação a 1,25 vez o preço de entrada e leitura a 0,1. A entrada equivalente passa de 732 mil para 332 mil tokens.
+- **O ganho depende do número de rodadas.** Nas tarefas de cadeia, 82% da entrada veio do cache. Nas de consulta, 49%.
+- **Um turno de uma chamada só fica 25% mais caro.** Ele grava o prompt e nunca o lê.
+- **A latência não mudou.**
+
+**O prompt fixo não é reaproveitado entre sessões.** Todas as 40 execuções com cache gravaram de novo cerca de 5,2 mil tokens, embora o prompt de sistema seja idêntico entre elas (conferido offline: mesmo texto, 12.525 caracteres). O Symbiote faz a parte dele: o prompt de sistema é estável e o contexto de execução, com data e sessão, vai na mensagem do usuário. O que falta é um ponto de cache no fim do prompt de sistema; com um único ponto no fim da requisição, cada sessão nova grava tudo outra vez. Onde esse ponto é colocado é decisão do gateway ou do que o adapter envia, e não investiguei qual dos dois.
+
+Se o prompt fixo fosse lido do cache entre sessões, a entrada equivalente deste lote cairia para perto de 92 mil tokens, 87% abaixo do total sem cache. É uma estimativa por conta, não uma medida.
+
+Dois limites:
+
+- As execuções partem de um kernel novo, sem memórias. A inferência do tema 4, de que memórias recuperadas no prompt de sistema quebram o cache quando mudam, continua sem teste.
+- O intervalo entre as execuções foi de segundos. Com o cache de cinco minutos, sessões espaçadas reaproveitam menos.
+
+### O que muda nas recomendações
+
+- **Nova, de correção:** fazer o adapter do SymGateway honrar `prompt_caching`, ou documentar que a opção só vale para o adapter do `forge_llm`.
+- **Recomendação 5 (cache):** medida. Ligar o cache vale para symbiotes de turnos com várias rodadas; o ganho maior, o reaproveitamento do prompt fixo entre sessões, depende de um ponto de cache no prompt de sistema.
+- **Nova, de rastreamento:** gravar tamanho e hash do resultado de cada chamada de tool no trace, para que releitura e perda por compactação possam ser medidas em uso real.

@@ -89,6 +89,9 @@ class BenchmarkResult:
     response: str = ""
     llm_calls: int = 0
     total_tokens: int = 0
+    # Token totals of the turn as the kernel counted them (``TurnUsage``):
+    # prompt, completion and what was read from / written to the cache.
+    usage: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -177,6 +180,7 @@ class BenchmarkRunner:
                 response=turn.text,
                 llm_calls=int(usage.get("llm_calls") or 0),
                 total_tokens=int(usage.get("total_tokens") or 0),
+                usage=usage,
             )
         except Exception as exc:
             logger.warning("[benchmark] task %s failed: %s", task.id, exc)

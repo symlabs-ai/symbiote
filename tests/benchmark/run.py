@@ -37,10 +37,21 @@ from symbiote.harness.benchmark import (
 )
 from tests.benchmark.tasks import TASKS, TASKS_BY_ID, TaskSpec, build_run
 
-# name -> KernelConfig overrides. The first one is the kernel as shipped.
-CONDITIONS: dict[str, dict[str, Any]] = {
+_CACHE = {"cache_control": {"type": "ephemeral"}}
+
+# name -> what differs from the kernel as shipped: ``kernel`` goes to
+# ``KernelConfig``, ``environment`` to the symbiote's ``EnvironmentConfig``
+# and ``provider_options`` to the adapter. The first one changes nothing.
+CONDITIONS: dict[str, dict[str, dict[str, Any]]] = {
     "padrao": {},
-    "sem-compactacao": {"loop_compaction_rounds": None},
+    "sem-compactacao": {"kernel": {"loop_compaction_rounds": None}},
+    # The symbiote's own switch, which the gateway adapter does not read.
+    "flag-prompt-caching": {"environment": {"prompt_caching": True}},
+    "cache": {"provider_options": _CACHE},
+    "cache-sem-compactacao": {
+        "provider_options": _CACHE,
+        "kernel": {"loop_compaction_rounds": None},
+    },
 }
 
 _RESPONSE_CHARS = 4000
@@ -58,7 +69,12 @@ def _api_key() -> str:
     return key
 
 
-def _llm(args: argparse.Namespace, key: str, routed: dict[str, int]) -> Any:
+def _llm(
+    args: argparse.Namespace,
+    key: str,
+    routed: dict[str, int],
+    provider_options: dict[str, Any] | None,
+) -> Any:
     """The adapter of one run. ``routed`` counts the calls by the model the
     gateway actually served, which is not always the one asked for."""
     from symbiote.adapters.llm.symgateway import SymGatewayLLMAdapter
@@ -75,6 +91,7 @@ def _llm(args: argparse.Namespace, key: str, routed: dict[str, int]) -> Any:
         session_title="Symbiote benchmark",
         timeout=args.timeout,
         on_routed=on_routed,
+        provider_options=provider_options,
     )
 
 
@@ -83,8 +100,13 @@ def _one(
 ) -> dict[str, Any]:
     routed: dict[str, int] = {}
     with tempfile.TemporaryDirectory(prefix="symbiote-bench-") as workdir:
+        differs = CONDITIONS[condition]
         run = build_run(
-            spec, Path(workdir), _llm(args, key, routed), **CONDITIONS[condition]
+            spec,
+            Path(workdir),
+            _llm(args, key, routed, differs.get("provider_options")),
+            environment=differs.get("environment"),
+            **differs.get("kernel", {}),
         )
         try:
             result = BenchmarkRunner(run.kernel).run_task(run.symbiote_id, run.task)
@@ -201,6 +223,17 @@ def report(rows: list[dict[str, Any]], conditions: list[str]) -> str:
             f"{condition}: {calls} chamadas ao modelo, {tokens} tokens, "
             f"{seconds:.0f}s somados; paradas: {dict(sorted(stops.items()))}"
         )
+        usage = [r["usage"] for r in items if r.get("usage")]
+        prompt = sum(u.get("prompt_tokens", 0) for u in usage)
+        if prompt:
+            read = sum(u.get("cache_read_tokens", 0) for u in usage)
+            written = sum(u.get("cache_write_tokens", 0) for u in usage)
+            lines.append(
+                f"    entrada: {prompt} tokens; lidos do cache: {read} "
+                f"({read / prompt:.0%}); gravados no cache: {written} "
+                f"({written / prompt:.0%}); saída: "
+                f"{sum(u.get('completion_tokens', 0) for u in usage)}"
+            )
     return "\n".join(lines)
 
 
@@ -209,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default="anthropic-max-w/claude-sonnet-5-5")
     parser.add_argument("--base-url", default=os.environ.get("SYMGATEWAY_BASE_URL"))
     parser.add_argument("--repetitions", type=int, default=1)
-    parser.add_argument("--conditions", default=",".join(CONDITIONS))
+    parser.add_argument("--conditions", default="padrao,sem-compactacao")
     parser.add_argument("--tasks", default="", help="ids separados por vírgula (padrão: todas)")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--timeout", type=float, default=120.0)
