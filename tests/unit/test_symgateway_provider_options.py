@@ -172,3 +172,31 @@ def test_prompt_caching_with_the_cache_option_says_nothing(caplog, monkeypatch) 
 
     assert not [r for r in caplog.records if "prompt_caching" in r.getMessage()]
     assert gw.body()["provider_options"] == CACHE
+
+
+def test_opt_in_maps_prompt_caching_for_one_call_only() -> None:
+    gw = FakeGateway()
+    llm = make(gw, map_prompt_caching=True).with_objective("testing")
+    llm.complete(MESSAGES, config={"prompt_caching": True})
+    llm.complete(MESSAGES, config={"prompt_caching": False})
+    llm.complete(MESSAGES)
+
+    assert gw.body(0)["objective"] == "testing"
+    assert gw.body(0)["provider_options"] == CACHE
+    assert "prompt_caching" not in gw.body(0)
+    assert "provider_options" not in gw.body(1)
+    assert "provider_options" not in gw.body(2)
+    assert llm.provider_options == {}
+
+
+def test_opt_in_does_not_override_explicit_cache_control() -> None:
+    gw = FakeGateway()
+    explicit = {"type": "ephemeral", "ttl": "1h"}
+    llm = make(gw, map_prompt_caching=True, provider_options={"cache_control": explicit})
+    llm.complete(MESSAGES, config={"prompt_caching": True})
+    llm.complete(MESSAGES, config={
+        "prompt_caching": True, "provider_options": {"cache_control": None},
+    })
+
+    assert gw.body(0)["provider_options"] == {"cache_control": explicit}
+    assert gw.body(1)["provider_options"] == {"cache_control": None}

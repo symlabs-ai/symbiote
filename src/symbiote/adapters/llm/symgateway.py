@@ -118,6 +118,7 @@ class SymGatewayLLMAdapter:
         on_activity: Callable[[], None] | None = None,
         provider_options: Mapping[str, Any] | None = None,
         stream_reasoning: bool = False,
+        map_prompt_caching: bool = False,
     ) -> None:
         """``model`` names the model to call; ``objective`` names a gateway
         Objective instead, and the gateway chooses the model. One of the two
@@ -150,6 +151,11 @@ class SymGatewayLLMAdapter:
         (``models()`` says which provider serves each one); the attribute
         ``provider_options`` may be replaced after construction.
 
+        ``map_prompt_caching=True`` maps a call's ``prompt_caching=True``
+        to ephemeral ``cache_control`` unless the host supplies that option.
+        Enable only on gateways with per-attempt filtering (0.40.64+ or a
+        verified backport). Off by default for compatibility.
+
         ``stream_reasoning=True`` (needs ``streaming=True``): ``stream()``
         also yields the reasoning the gateway relays in the stream
         (``delta.reasoning_content``, or ``delta.reasoning``) as
@@ -177,6 +183,7 @@ class SymGatewayLLMAdapter:
         self._streaming = bool(streaming)
         self._on_activity = on_activity
         self._stream_reasoning = bool(stream_reasoning)
+        self._map_prompt_caching = map_prompt_caching
         self.provider_options: dict[str, Any] = dict(provider_options or {})
         self.last_routing: dict[str, Any] | None = None
         self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
@@ -369,10 +376,13 @@ class SymGatewayLLMAdapter:
             body["tools"] = tools
         own = asked.get("provider_options")
         options = {**self.provider_options, **(own if isinstance(own, Mapping) else {})}
+        if asked.get("prompt_caching") is True and "cache_control" not in options:
+            if self._map_prompt_caching:
+                options["cache_control"] = {"type": "ephemeral"}
+            else:
+                _warn_prompt_caching_unused()
         if options:
             body["provider_options"] = options
-        if asked.get("prompt_caching") and "cache_control" not in options:
-            _warn_prompt_caching_unused()
         if self._streaming:
             body["stream"] = True
             body["stream_options"] = {"include_usage": True}
@@ -607,22 +617,15 @@ _prompt_caching_warned = False
 
 
 def _warn_prompt_caching_unused() -> None:
-    """Once per process: the symbiote's ``prompt_caching`` asked for a cache
-    this adapter did not ask the provider for.
-
-    The adapter does not turn the option into ``cache_control`` by itself:
-    it cannot tell which provider will serve the call (an Objective chooses
-    the model), and a route to a provider that does not take the option
-    refuses the call.
-    """
+    """Warn once per process when neither mapping nor an explicit option is set."""
     global _prompt_caching_warned
     if _prompt_caching_warned:
         return
     _prompt_caching_warned = True
     logger.warning(
         "prompt_caching is on for this symbiote, but the SymGateway adapter "
-        "sent no cache option: with the gateway the prompt cache is asked "
-        "for in provider_options, for example "
+        "sent no cache option. On a compatible gateway, enable map_prompt_caching; "
+        "otherwise configure provider_options explicitly, for example "
         "{'cache_control': {'type': 'ephemeral'}} on an adapter whose model "
         "is served by Anthropic (see 'Provider options' in "
         "docs/HOST_INTEGRATION.md)."

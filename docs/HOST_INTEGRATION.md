@@ -420,12 +420,13 @@ llm.complete(messages, config={"reasoning_effort": "high"})
   go in `provider_options`: send `reasoning_effort` in the call's config
   (`llm_config={"reasoning_effort": "high"}` on a turn), which the gateway
   translates for the provider that serves the call.
-- The symbiote's `prompt_caching` option does not reach the provider through
-  this adapter: with the gateway the cache is asked for with `cache_control`
-  in `provider_options`, as above. The adapter does not set it by itself
-  because it cannot tell which provider will serve a call, and a route to a
-  provider that does not take the option refuses the call. A call with
-  `prompt_caching` on and no `cache_control` logs one WARNING per process.
+- For SymGateway 0.40.64+ (or a verified backport), construct the adapter
+  with `map_prompt_caching=True` to map the symbiote's `prompt_caching=True`
+  to ephemeral `provider_options.cache_control`. The gateway retains it on
+  Anthropic attempts and drops it elsewhere. An explicit `cache_control`
+  from the host takes precedence. The mapping is off by default; when
+  neither mapping nor explicit cache control is set, `prompt_caching=True`
+  logs one warning per process.
 
 ---
 
