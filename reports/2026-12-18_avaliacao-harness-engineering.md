@@ -349,7 +349,7 @@ Três sondagens no SymGateway local, feitas depois do lote, decidiram o que cabi
 | --- | --- |
 | Duas sessões com o mesmo prompt de sistema de 10 mil tokens e perguntas diferentes, com `cache_control` em `provider_options` | A segunda sessão gravou 10.475 tokens e leu 0 |
 | Ponto de cache no próprio bloco do prompt de sistema, sem `provider_options` | Nenhuma gravação e nenhuma leitura: o gateway descarta a marca |
-| `cache_control` em `provider_options` numa rota servida pela OpenAI (Objectives `testing` e `coding`) | As 4 chamadas com a opção foram recusadas (400, SG-010); as 4 sem a opção passaram |
+| `cache_control` em `provider_options` nos Objectives `testing` e `coding`, atendidos naquele momento pela OpenAI | As 4 chamadas com a opção foram recusadas (400, SG-010); as 4 sem a opção passaram |
 
 O que isso decide:
 
@@ -357,4 +357,15 @@ O que isso decide:
 - **O adapter não deve ligar o cache sozinho.** Ele não sabe qual provedor vai servir a chamada, porque um Objective escolhe o modelo, e uma rota OpenAI recusa a opção. Por isso `prompt_caching` não foi mapeado para `cache_control`. O adapter passou a registrar um aviso, uma vez por processo, quando a opção está ligada e nenhum `cache_control` foi enviado, e a documentação diz onde o cache se liga. Se o gateway passar a ignorar `cache_control` nos provedores que não o aceitam, o mapeamento direto fica seguro.
 - **O trace passou a gravar `result_chars` e `result_hash` em cada passo.** O conteúdo continua fora. Dois passos com a mesma tool, os mesmos parâmetros e o mesmo hash são uma releitura; hash diferente é observação nova. O executor do benchmark grava os dois campos em cada execução.
 
-A mensagem de erro SG-010 das chamadas recusadas diz que a conta principal da rota está em recuperação. Não sei se esse estado já existia ou se as chamadas recusadas o causaram; as chamadas sem a opção continuaram passando depois.
+A mensagem de erro SG-010 das chamadas recusadas diz que a conta principal da rota está em recuperação.
+
+### Retorno da equipe do SymGateway
+
+A equipe conferiu o relato no código do `main` e nas linhas gravadas no banco do gateway local, sem novas chamadas. Não li esse código; o que segue é o que ela informou.
+
+- **As três situações se confirmam.** O gateway funde `provider_options` no corpo enviado à Anthropic, o que liga o cache automático com um ponto só no último bloco, e achata os blocos do prompt de sistema em texto, o que apaga a marca por bloco.
+- **Os Objectives `testing` e `coding` não são rotas OpenAI.** O modelo principal dos dois é da Anthropic e estava pausado por cota; a OpenAI é o fallback. A mesma chamada com `cache_control` passa ou é recusada conforme a perna que atende. Um host que liga o cache perde o failover para outro provedor.
+- **As chamadas recusadas não afetaram a conta.** A pausa já existia, e o gateway não conta o 400 como falha da conta.
+- **Ordem de correção proposta por ela:** descartar `cache_control` nas pernas que não são da Anthropic; depois colocar o ponto de cache no fim do prompt de sistema; a marca por bloco fica para quando houver demanda.
+
+Isso reforça a decisão de não mapear `prompt_caching` para `cache_control` no adapter enquanto o gateway não descartar a opção por perna. A estimativa de 87% é um teto: supõe sessões com o mesmo prefixo chegando a menos de cinco minutos uma da outra.
