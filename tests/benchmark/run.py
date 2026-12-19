@@ -58,8 +58,15 @@ def _api_key() -> str:
     return key
 
 
-def _llm(args: argparse.Namespace, key: str) -> Any:
+def _llm(args: argparse.Namespace, key: str, routed: dict[str, int]) -> Any:
+    """The adapter of one run. ``routed`` counts the calls by the model the
+    gateway actually served, which is not always the one asked for."""
     from symbiote.adapters.llm.symgateway import SymGatewayLLMAdapter
+
+    def on_routed(route: dict[str, Any]) -> None:
+        served = "/".join(str(route[k]) for k in ("provider", "model") if route.get(k))
+        if served:
+            routed[served] = routed.get(served, 0) + 1
 
     return SymGatewayLLMAdapter(
         api_key=key,
@@ -67,17 +74,22 @@ def _llm(args: argparse.Namespace, key: str) -> Any:
         base_url=args.base_url,
         session_title="Symbiote benchmark",
         timeout=args.timeout,
+        on_routed=on_routed,
     )
 
 
 def _one(
     args: argparse.Namespace, key: str, condition: str, spec: TaskSpec, repetition: int
 ) -> dict[str, Any]:
+    routed: dict[str, int] = {}
     with tempfile.TemporaryDirectory(prefix="symbiote-bench-") as workdir:
-        run = build_run(spec, Path(workdir), _llm(args, key), **CONDITIONS[condition])
+        run = build_run(
+            spec, Path(workdir), _llm(args, key, routed), **CONDITIONS[condition]
+        )
         try:
             result = BenchmarkRunner(run.kernel).run_task(run.symbiote_id, run.task)
             changed = sorted(run.world.changed())
+            traces = run.kernel.inspector.list_traces(symbiote_id=run.symbiote_id, limit=1)
         finally:
             run.kernel.shutdown()
     if result.error is not None:
@@ -92,7 +104,13 @@ def _one(
         category=spec.category,
         repetition=repetition,
         model=args.model,
+        served=routed,
         world_changed=changed,
+        # The calls of the turn, to read why a run failed.
+        steps=[
+            {k: step.get(k) for k in ("iteration", "tool_id", "params", "success", "error")}
+            for step in (traces[0].get("steps") or [] if traces else [])
+        ],
     )
     return row
 
@@ -159,6 +177,15 @@ def report(rows: list[dict[str, Any]], conditions: list[str]) -> str:
             f"(IC 95% [{c.ci_low:+.3f}, {c.ci_high:+.3f}], {c.tasks} tarefas), {verdict}"
         )
 
+    served: dict[str, int] = defaultdict(int)
+    for r in rows:
+        for model, calls in (r.get("served") or {}).items():
+            served[model] += calls
+    lines.append("")
+    lines.append(
+        "chamadas por modelo servido pelo gateway: "
+        + (", ".join(f"{m}={n}" for m, n in sorted(served.items())) or "não informado")
+    )
     lines.append("")
     lines.append("uso")
     for condition, items in by_condition.items():

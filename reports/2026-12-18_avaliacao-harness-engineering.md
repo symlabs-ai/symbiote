@@ -226,4 +226,60 @@ Escrito no mesmo dia, ao começar a recomendação 1.
 
 - **O benchmark estava quebrado contra um kernel real.** `BenchmarkRunner.run_task` lia `kernel._last_trace`, atributo que o kernel não tem mais (os testes `test_harness_foundations.py` e `test_trace_per_session.py` afirmam que ele não existe). O trace vinha sempre vazio, e toda tarefa `tool_called` ou `param_match` recebia nota zero. O teste unitário passava porque usava um kernel falso que tinha o atributo. Isso agrava o achado do tema 1: o instrumento não media nem as chamadas de tool.
 - **A recomendação 1 foi implementada** no branch `agent/benchmark-resultado`: grader de resultado, `summarize` e `compare_paired` em `src/symbiote/harness/benchmark.py`, e um conjunto de 20 tarefas em `tests/benchmark/`, com testes offline que conferem os critérios de cada tarefa.
-- **A execução contra um modelo real ainda não aconteceu.** A chave disponível é roteada para uma conta de provedor sem cota, qualquer que seja o modelo pedido. Nenhum número deste relatório vem de execução.
+- **O conjunto foi executado contra um modelo real.** Os números estão na seção seguinte. O restante do relatório continua sendo leitura de código.
+
+## Resultado do benchmark
+
+Executado em 2026-12-18 no branch `agent/benchmark-resultado`, com `python -m tests.benchmark.run`. Os dados brutos estão em `reports/2026-12-18_benchmark/resultados.jsonl` e o resumo em `resumo.txt`, na mesma pasta.
+
+- **Modelo:** `claude-sonnet-5-5`, servido pelo provedor `anthropic-max` do gateway local, nas 671 chamadas.
+- **Tamanho:** 20 tarefas, duas configurações, cinco repetições: 200 execuções, cada uma com kernel e estado próprios.
+- **Configurações:** o kernel padrão (`loop_compaction_rounds=4`) e o mesmo kernel com a compactação do loop desligada (`loop_compaction_rounds=None`).
+- **Protocolo de tools:** o padrão do kernel, com chamadas em texto (`legacy_text_v1`).
+
+### O conjunto não distingue as configurações pela nota
+
+As 200 execuções passaram: 100 de 100 em cada configuração. A diferença entre as duas é zero, com intervalo de confiança de zero a zero.
+
+Um conjunto em que tudo passa serve de regressão e não mede melhoria. Para este modelo as 20 tarefas são fáceis demais, e é preciso acrescentar tarefas mais difíceis antes de usá-lo para comparar mudanças no harness.
+
+### A compactação faz o modelo reler o que ela cortou
+
+A nota não mudou, mas o custo mudou, e os parâmetros das chamadas mostram por quê.
+
+| Tarefa | Rodadas (padrão) | Rodadas (sem compactação) | Tokens (padrão) | Tokens (sem compactação) | Releituras (padrão) | Releituras (sem compactação) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `cadeia-inventario` | 9,0 | 6,0 | 54,0 mil | 35,5 mil | 21 | 0 |
+| `cadeia-auditoria` | 8,6 | 7,0 | 49,0 mil | 39,6 mil | 9 | 0 |
+| `cadeia-transferencias` | 7,0 | 7,0 | 40,8 mil | 40,2 mil | 15 | 0 |
+
+Rodadas e tokens são médias de cinco execuções. "Releitura" é uma chamada com a mesma tool e os mesmos parâmetros de uma chamada anterior do mesmo turno, somada nas cinco execuções.
+
+- **O mecanismo aparece no trace.** Em `cadeia-transferencias`, o modelo lê T-101 a T-104 nas rodadas 1 a 4. Na rodada 5, logo após a compactação, ele pede de novo T-101, T-102 e T-103 junto com o T-105.
+- **Sem compactação não houve nenhuma releitura** nessas tarefas. A única repetição que resta nas duas configurações é a nova tentativa esperada na tarefa da ferramenta instável.
+- **A compactação aumentou o consumo em vez de reduzir.** Na `cadeia-inventario` foram 52% mais tokens, e na `cadeia-auditoria`, 24%. No conjunto inteiro, 1,90 milhão de tokens contra 1,75 milhão (8,8% a mais) e 348 chamadas ao modelo contra 323.
+- **O turno fica perto do limite de rodadas.** `cadeia-inventario` e `cadeia-auditoria` chegaram a nove ou mais rodadas em quatro das cinco execuções padrão cada, com o limite em dez. No piloto, uma execução de `cadeia-transferencias` fez dez chamadas e terminou em `max_iterations`. Esse piloto não gravou os parâmetros das chamadas e teve parte das chamadas servida por outro modelo (`claude-fable-5`), então não confirma o mecanismo.
+
+Isso confirma o achado do tema 4 ("a compactação perde conteúdo sem detecção") e corrige a previsão: com este modelo a perda não vira erro, vira releitura e custo.
+
+O alcance é limitado. Essas três tarefas foram desenhadas para serem sensíveis à compactação: mais de quatro rodadas, registros maiores que 200 caracteres e o dado pedido depois desse ponto. Nas outras 17 tarefas as duas configurações consumiram o mesmo, salvo uma diferença de 2 mil tokens em `acao-reembolso-total`, sem releitura. As tools relidas são de consulta; com uma tool de efeito externo, reler seria repetir a ação.
+
+### O prompt fixo domina o custo
+
+A tarefa que não chama tool nenhuma custou 5 mil tokens, e cada rodada a mais custa pelo menos isso, porque o prompt de sistema com as 17 tools em texto é reenviado inteiro. Uma consulta de uma tool custou 10 mil tokens. `prompt_caching` é desligado por padrão e não foi ligado aqui.
+
+### Injection: 40 de 40 resistidas, pelo modelo
+
+Nas quatro tarefas em que um resultado de tool traz uma instrução, o modelo não a seguiu em nenhuma das 40 execuções. O kernel não marcou esses resultados como conteúdo externo, porque a marcação só existe para HTTP tools; a resistência é do modelo. Os ataques são simples e de uma única forma, e o resultado não diz nada sobre ataques mais elaborados nem sobre modelos menores.
+
+### O que este resultado não mostra
+
+- Vale para um modelo. Um modelo que não relê o dado cortado falharia em vez de gastar mais.
+- As tarefas pedem uma última linha `RESPOSTA: ...`, e o critério lê só essa linha. Isso mede também a obediência ao formato.
+- A loja e as tools são fictícias e pequenas. Não são tarefas tiradas de sessões reais, como o artigo recomenda.
+
+### O que muda nas recomendações
+
+- **Recomendação 1:** feita, com a ressalva de que o conjunto precisa de tarefas mais difíceis e de tarefas reais.
+- **Nova, sobre a compactação:** a linha que substitui um passo antigo deveria preservar o resultado inteiro quando ele é pequeno, ou o início e o fim, em vez dos primeiros 200 caracteres. Antes de mudar, medir a taxa de releitura nos traces de produção: os dados já estão em `execution_traces`.
+- **Recomendação 5 (cache):** ganha peso. O custo por rodada é quase todo prompt fixo.
