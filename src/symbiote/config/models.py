@@ -48,6 +48,14 @@ class KernelConfig(BaseModel):
     # is never persisted): "full" = timestamp and session id (the historical
     # behaviour), "timestamp" = no session id, "off" = nothing.
     runtime_context: Literal["full", "timestamp", "off"] = "full"
+    # Where the kernel puts what changes from one turn to the next: the
+    # host's context (``extra_context``), the relevant memories and the
+    # relevant knowledge. "system" = in the system prompt, after the tools
+    # (the historical behaviour). "user" = in a delimited block before the
+    # user message (never persisted), so a symbiote's system prompt is the
+    # same in every turn and session and a provider's prompt cache can reuse
+    # it across sessions.
+    turn_context: Literal["system", "user"] = "system"
     llm_provider: str = "forge"
     agent_protocol: str = "legacy_text_v1"
     log_level: str = "INFO"

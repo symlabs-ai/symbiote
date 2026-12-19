@@ -297,6 +297,7 @@ class SymbioteKernel:
                     agent_protocol=resolved_agent_protocol,
                     protocol_registry=active_protocol_registry,
                     runtime_context=config.runtime_context,
+                    turn_context=config.turn_context,
                     loop_compaction_rounds=config.loop_compaction_rounds,
                     loop_timeout_counts_approval=config.loop_timeout_counts_approval,
                 )
@@ -311,6 +312,7 @@ class SymbioteKernel:
                     context_budget=config.loop_context_budget,
                     tool_result_max_chars=config.tool_result_max_chars,
                     runtime_context=config.runtime_context,
+                    turn_context=config.turn_context,
                     agent_protocol=resolved_agent_protocol,
                     protocol_registry=active_protocol_registry,
                     background_review=self._background_review_for,

@@ -89,6 +89,12 @@ _AUTOCOMPACT_THRESHOLD = 0.80  # trigger autocompact at 80% of context budget
 # a ChatRunner directly.
 _DEFAULT_CONTEXT_BUDGET = 16000
 _RUNTIME_CONTEXT_MODES = frozenset({"full", "timestamp", "off"})
+_TURN_CONTEXT_MODES = frozenset({"system", "user"})
+# Delimiters of the block that carries a turn's context in the user message
+# (``turn_context="user"``). It says who wrote it: the block sits in the user
+# position, and a memory is not something the user said in this turn.
+_TURN_CONTEXT_OPEN = "[Turn Context — supplied by the system for this turn, not written by the user]"
+_TURN_CONTEXT_CLOSE = "[/Turn Context]"
 _HISTORY_ROLES = frozenset({"user", "assistant"})
 # After autocompact, a fresh tool result is never cut below this many chars.
 _MIN_RESULT_CHARS_AFTER_AUTOCOMPACT = 2000
@@ -238,6 +244,8 @@ class ChatRunner:
     """Runner that handles conversational intents via an LLM."""
 
     runner_type: str = "chat"
+    # The historical placement, also for a runner built without ``__init__``.
+    _turn_context: str = "system"
 
     def __init__(
         self,
@@ -275,6 +283,11 @@ class ChatRunner:
         # (timestamp + session id, the historical behaviour), "timestamp"
         # (no session id) or "off" (the message goes as the user wrote it).
         runtime_context: str = "full",
+        # Where the host's context, the relevant memories and the relevant
+        # knowledge go: "system" (in the system prompt, the historical
+        # behaviour) or "user" (in a block before the user message, leaving
+        # the system prompt the same in every turn).
+        turn_context: str = "system",
         # Layer 2: after this many tool rounds, older exchanges are replaced
         # by a one-line-per-step summary every round. None or 0 turns it off,
         # leaving only the budget compaction (Layer 3).
@@ -289,12 +302,18 @@ class ChatRunner:
                 f"runtime_context must be one of {sorted(_RUNTIME_CONTEXT_MODES)}, "
                 f"got {runtime_context!r}"
             )
+        if turn_context not in _TURN_CONTEXT_MODES:
+            raise ValidationError(
+                f"turn_context must be one of {sorted(_TURN_CONTEXT_MODES)}, "
+                f"got {turn_context!r}"
+            )
         if loop_compaction_rounds is not None and loop_compaction_rounds < 0:
             raise ValidationError(
                 "loop_compaction_rounds must be None or >= 0, "
                 f"got {loop_compaction_rounds!r}"
             )
         self._runtime_context = runtime_context
+        self._turn_context = turn_context
         self._loop_compaction_rounds = loop_compaction_rounds or None
         self._loop_timeout_counts_approval = bool(loop_timeout_counts_approval)
         self._llm = llm
@@ -2076,6 +2095,14 @@ class ChatRunner:
                     context.session_id if self._runtime_context == "full" else None
                 ),
             )
+        if self._turn_context == "user":
+            turn_parts = self._turn_context_parts(context)
+            if turn_parts:
+                block = "\n\n".join(turn_parts)
+                user_content = (
+                    f"{_TURN_CONTEXT_OPEN}\n{block}\n{_TURN_CONTEXT_CLOSE}"
+                    f"\n\n{user_content}"
+                )
         messages.append({"role": "user", "content": user_content})
 
         return messages
@@ -2228,32 +2255,10 @@ class ChatRunner:
                     if params:
                         parts.append(f"Parameters: ```json\n{json.dumps(params, indent=2)}\n```")
 
-        # Extra context (host-injected, e.g. page context)
-        # conversation_history is excluded here — it's promoted to real
-        # messages in _build_messages() for proper multi-turn LLM context.
-        if context.extra_context:
-            ctx_items = {
-                k: v for k, v in context.extra_context.items()
-                if k != "conversation_history"
-            }
-            if ctx_items:
-                parts.append("## Context")
-                for key, value in ctx_items.items():
-                    parts.append(f"### {key}\n{value}")
-
-        # Relevant memories
-        if context.relevant_memories:
-            parts.append("## Relevant Memories")
-            for mem in context.relevant_memories:
-                parts.append(f"- {mem.get('content', '')}")
-
-        # Relevant knowledge
-        if context.relevant_knowledge:
-            parts.append("## Relevant Knowledge")
-            for k in context.relevant_knowledge:
-                name = k.get("name", "")
-                content = k.get("content", "")
-                parts.append(f"### {name}\n{content}")
+        # What changes from turn to turn. With ``turn_context="user"`` it
+        # goes before the user message instead (``_build_messages``).
+        if self._turn_context == "system":
+            parts.extend(self._turn_context_parts(context))
 
         # On-demand context mode instruction
         if context.context_mode == "on_demand" and not context.relevant_memories and not context.relevant_knowledge:
@@ -2294,6 +2299,41 @@ class ChatRunner:
             return "You are a helpful assistant."
 
         return "\n\n".join(parts)
+
+    @staticmethod
+    def _turn_context_parts(context: AssembledContext) -> list[str]:
+        """The sections that change from one turn to the next: the host's
+        context, the relevant memories and the relevant knowledge."""
+        parts: list[str] = []
+
+        # Extra context (host-injected, e.g. page context)
+        # conversation_history is excluded here — it's promoted to real
+        # messages in _build_messages() for proper multi-turn LLM context.
+        if context.extra_context:
+            ctx_items = {
+                k: v for k, v in context.extra_context.items()
+                if k != "conversation_history"
+            }
+            if ctx_items:
+                parts.append("## Context")
+                for key, value in ctx_items.items():
+                    parts.append(f"### {key}\n{value}")
+
+        # Relevant memories
+        if context.relevant_memories:
+            parts.append("## Relevant Memories")
+            for mem in context.relevant_memories:
+                parts.append(f"- {mem.get('content', '')}")
+
+        # Relevant knowledge
+        if context.relevant_knowledge:
+            parts.append("## Relevant Knowledge")
+            for k in context.relevant_knowledge:
+                name = k.get("name", "")
+                content = k.get("content", "")
+                parts.append(f"### {name}\n{content}")
+
+        return parts
 
     # Free-text persona fields rendered as prose (the system prompt itself).
     # ``description``/``system_prompt``/``instructions`` are the canonical

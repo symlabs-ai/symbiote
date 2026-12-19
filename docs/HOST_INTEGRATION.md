@@ -1238,6 +1238,43 @@ does reach the model provider. `KernelConfig.runtime_context` controls it:
 | `"timestamp"` | timestamp only: the session id stays inside the host |
 | `"off"` | nothing: the message as the user wrote it |
 
+### Where the turn's context goes
+
+Three parts of what the model reads change from one turn to the next: the
+host's `extra_context`, the relevant memories and the relevant knowledge. By
+default they are sections of the system prompt, after the persona and the
+tools. `KernelConfig(turn_context="user")` puts them in a block before the
+current user message instead:
+
+```text
+[Turn Context — supplied by the system for this turn, not written by the user]
+## Context
+...
+## Relevant Memories
+...
+## Relevant Knowledge
+...
+[/Turn Context]
+
+<runtime context, if on>
+
+<the user's message>
+```
+
+The block is not persisted, like the runtime context. With it the system
+prompt of a symbiote is the same in every turn and session (persona, tools
+and skills), which is what a provider's prompt cache needs to reuse it across
+sessions: with the memories in the system prompt, the prompt differs whenever
+another message recalls other memories. The sections and their text are the
+same in both places; only the position changes.
+
+Two things to know before turning it on:
+
+- The context then sits in the user position. A model may give it less weight
+  than text in the system prompt; measure it on your own tasks.
+- A user can type a block that looks like this one, as they can for the
+  runtime context. The real one is always the first thing in the message.
+
 ### Sizing tool results
 
 Three settings decide how much of the tool results the model reads; the

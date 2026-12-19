@@ -156,6 +156,7 @@ class LongRunRunner:
         # Handed to the ChatRunner of each block (see ChatRunner).
         tool_result_max_chars: int | None = None,
         runtime_context: str = "full",
+        turn_context: str = "system",
         agent_protocol: str | AgentProtocol | None = None,
         protocol_registry: AgentProtocolRegistry | None = None,
         background_review: object | None = None,
@@ -173,6 +174,7 @@ class LongRunRunner:
         self._loop_compaction_rounds = loop_compaction_rounds
         self._loop_timeout_counts_approval = loop_timeout_counts_approval
         self._runtime_context = runtime_context
+        self._turn_context = turn_context
         # Blocks run in the kernel's protocol and nudge its skill review
         # like a plain chat turn does (B-74).
         self._protocol_registry = (
@@ -661,6 +663,7 @@ class LongRunRunner:
             native_tools=self._native_tools,
             context_budget=self._context_budget,
             runtime_context=self._runtime_context,
+            turn_context=self._turn_context,
             loop_compaction_rounds=self._loop_compaction_rounds,
             loop_timeout_counts_approval=self._loop_timeout_counts_approval,
             **limits,
