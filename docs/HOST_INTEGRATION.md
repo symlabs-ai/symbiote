@@ -401,7 +401,7 @@ if entry.get("provider") == "anthropic":
     llm.provider_options = {"cache_control": {"type": "ephemeral"}}
 
 aux = llm.with_model("<another provider's id>", provider_options=None)
-llm.complete(messages, config={"provider_options": {"output_config": {"effort": "high"}}})
+llm.complete(messages, config={"reasoning_effort": "high"})
 ```
 
 - `provider_options=` at construction, or the attribute set later, goes in
@@ -414,6 +414,12 @@ llm.complete(messages, config={"provider_options": {"output_config": {"effort": 
 - `models()` returns the entries of `GET /v1/models` as the gateway sends
   them, of every service type; `list_models()` is still the ids of the LLM
   ones.
+- A provider option is a name of one provider. When the gateway serves the
+  call with another one (the fallback of an Objective, for example), that
+  provider may refuse the call. How much the model thinks therefore does not
+  go in `provider_options`: send `reasoning_effort` in the call's config
+  (`llm_config={"reasoning_effort": "high"}` on a turn), which the gateway
+  translates for the provider that serves the call.
 - The symbiote's `prompt_caching` option does not reach the provider through
   this adapter: with the gateway the cache is asked for with `cache_control`
   in `provider_options`, as above. The adapter does not set it by itself

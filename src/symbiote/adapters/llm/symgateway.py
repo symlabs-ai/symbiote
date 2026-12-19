@@ -74,9 +74,11 @@ SESSION_HEADER = "X-SymGateway-Session-Id"
 PROJECT_HEADER = "X-Project-Slug"
 
 # ChatConfig fields the kernel may send that map 1:1 to the OpenAI body.
+# ``reasoning_effort`` is how much the model thinks, in the one form the
+# gateway translates for whichever provider serves the call.
 _PASSTHROUGH = (
     "max_tokens", "temperature", "top_p", "stop", "tool_choice",
-    "response_format", "parallel_tool_calls", "seed",
+    "response_format", "parallel_tool_calls", "seed", "reasoning_effort",
 )
 # Fields of a stream delta that carry reasoning, in order of preference: a
 # delta with both (vLLM sends the same text in each) is read once.

@@ -123,13 +123,14 @@ def test_body_carries_tools_config_and_clean_messages() -> None:
                              "function": {"name": "agora", "arguments": "{}"}}]},
             {"role": "tool", "tool_call_id": "c1", "name": "agora", "content": "{}"},
         ],
-        config={"max_tokens": 50, "temperature": 0.2, "unknown": 1},
+        config={"max_tokens": 50, "temperature": 0.2, "reasoning_effort": "high", "unknown": 1},
         tools=tools,
     )
     body = gw.bodies("/v1/chat/completions")[0]
     assert body["model"] == "gpt-x"
     assert body["tools"] == tools
     assert body["max_tokens"] == 50 and body["temperature"] == 0.2
+    assert body["reasoning_effort"] == "high"
     assert "unknown" not in body
     assistant = body["messages"][1]
     assert assistant["content"] == "" and "reasoning_content" not in assistant
