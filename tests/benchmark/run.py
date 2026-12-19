@@ -130,7 +130,13 @@ def _one(
         world_changed=changed,
         # The calls of the turn, to read why a run failed.
         steps=[
-            {k: step.get(k) for k in ("iteration", "tool_id", "params", "success", "error")}
+            {
+                k: step.get(k)
+                for k in (
+                    "iteration", "tool_id", "params", "success", "error",
+                    "result_chars", "result_hash",
+                )
+            }
             for step in (traces[0].get("steps") or [] if traces else [])
         ],
     )

@@ -20,6 +20,11 @@ class LoopStep(BaseModel):
     success: bool = False
     error: str | None = None
     elapsed_ms: int = 0
+    # What the tool returned, never the content: its size in characters and
+    # a short hash (``tool_result_fingerprint``). ``None`` in traces written
+    # before these fields existed and in the block steps of ``long_run``.
+    result_chars: int | None = None
+    result_hash: str | None = None
 
 
 class LoopTrace(BaseModel):

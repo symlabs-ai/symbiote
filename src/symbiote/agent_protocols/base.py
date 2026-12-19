@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from abc import ABC, abstractmethod
@@ -210,6 +211,24 @@ def compact_tool_result(
         remaining,
     )
     return f"{truncated}\n... ({remaining} chars truncated)"
+
+
+def tool_result_fingerprint(result: ToolCallResult) -> tuple[int, str]:
+    """Size in characters and a short hash of what a tool returned, whole.
+
+    For the trace, which does not keep tool results: two calls that returned
+    the same thing have the same fingerprint, so a call that read again what
+    the turn had already read is told apart from one that observed something
+    new, and the size says how much a result weighed before any cut.
+    """
+    if result.success:
+        text = json.dumps(
+            _non_empty_tool_result(result.output), default=str, ensure_ascii=False
+        )
+    else:
+        text = str(_non_empty_tool_result(result.error))
+    digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+    return len(text), digest[:16]
 
 
 def format_legacy_tool_results(

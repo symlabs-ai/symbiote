@@ -24,6 +24,7 @@ from symbiote.agent_protocols.base import (
     flatten_tool_exchanges,
     format_legacy_assistant,
     format_legacy_tool_results,
+    tool_result_fingerprint,
 )
 from symbiote.core.approvals import DEFAULT_PENDING_MESSAGE
 from symbiote.core.context import AssembledContext
@@ -157,6 +158,23 @@ BEFORE calling any other tool. Calling a tool with invented parameters will fail
 _COMPACTED_PREFIX = "[Context compacted — previous tool loop steps summarized]"
 _AUTOCOMPACTED_PREFIX = "[Autocompact — context budget pressure, earlier loop steps summarized]"
 _STEP_LINE = re.compile(r"^\d+\) (.+)$")
+
+
+def _trace_step(
+    iteration: int, call: ToolCall, result: ToolCallResult, elapsed_ms: int = 0
+) -> LoopStep:
+    """The trace's record of one tool call and of what it returned."""
+    chars, digest = tool_result_fingerprint(result)
+    return LoopStep(
+        iteration=iteration,
+        tool_id=call.tool_id,
+        params=call.params,
+        success=result.success,
+        error=result.error,
+        elapsed_ms=elapsed_ms,
+        result_chars=chars,
+        result_hash=digest,
+    )
 
 
 def _summary_steps(message: dict) -> list[str] | None:
@@ -531,16 +549,7 @@ class ChatRunner:
             return self._instant(context, on_token, llm_config, done)
         except TurnStop as stop:
             stop.trace = LoopTrace(
-                steps=[
-                    LoopStep(
-                        iteration=1,
-                        tool_id=call.tool_id,
-                        params=call.params,
-                        success=result.success,
-                        error=result.error,
-                    )
-                    for call, result in done
-                ],
+                steps=[_trace_step(1, call, result) for call, result in done],
                 total_iterations=1,
                 total_tool_calls=len(done),
                 total_elapsed_ms=int((time.monotonic() - started) * 1000),
@@ -727,14 +736,7 @@ class ChatRunner:
         # Build trace for scoring/persistence
         elapsed_ms = int((time.monotonic() - loop_start) * 1000)
         trace_steps = [
-            LoopStep(
-                iteration=1,
-                tool_id=tc.tool_id,
-                params=tc.params,
-                success=tr.success,
-                error=tr.error,
-                elapsed_ms=tr.elapsed_ms if hasattr(tr, "elapsed_ms") else 0,
-            )
+            _trace_step(1, tc, tr, getattr(tr, "elapsed_ms", 0))
             for tc, tr in zip(tool_calls, all_tool_results, strict=False)
         ] if tool_calls else []
         trace = LoopTrace(
@@ -975,14 +977,7 @@ class ChatRunner:
 
             # Record each tool call in trace and loop controller
             for tc, tr in zip(tool_calls, results, strict=False):
-                trace.steps.append(LoopStep(
-                    iteration=iteration + 1,
-                    tool_id=tc.tool_id,
-                    params=tc.params,
-                    success=tr.success,
-                    error=tr.error,
-                    elapsed_ms=step_elapsed,
-                ))
+                trace.steps.append(_trace_step(iteration + 1, tc, tr, step_elapsed))
                 logger.info(
                     "[tool-loop] iter=%d tool=%s success=%s elapsed=%dms",
                     iteration + 1, tc.tool_id, tr.success, step_elapsed,

@@ -8,6 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/)
 ### Novas funcionalidades
 
 - feat(harness): o `BenchmarkRunner` avalia pelo resultado. `BenchmarkTask(grading="outcome", outcome_grader=...)` recebe um `BenchmarkOutcome` (a resposta, as chamadas de tool, o motivo da parada e o uso de tokens) e normalmente confere o estado que as tools da tarefa alteraram. `summarize` e `compare_paired` recebem os resultados de execuções repetidas e devolvem a média com intervalo de confiança e a diferença entre duas configurações, tarefa a tarefa. `BenchmarkResult` ganhou `stop_reason`, `response`, `llm_calls`, `total_tokens` e `usage` (os totais de tokens do turno, com leitura e gravação de cache). `tests/benchmark/` traz 20 tarefas avaliadas por resultado e o comando que as roda contra um modelo real (`python -m tests.benchmark.run`), fora da suíte.
+- feat(trace): cada passo do trace grava `result_chars` e `result_hash`, o tamanho e um hash curto do que a tool devolveu, antes de qualquer corte. O conteúdo continua fora do trace. Dois passos com a mesma tool, os mesmos parâmetros e o mesmo hash leram a mesma coisa duas vezes, o que permite medir releitura em uso real. Traces antigos e os passos de bloco de `long_run` ficam com `None`.
 
 ### Correções
 

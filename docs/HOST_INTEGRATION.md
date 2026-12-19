@@ -2940,6 +2940,13 @@ ins.list_skill_reviews(symbiote_id)
 ins.audit_log(symbiote_id, session_id=session_id)   # executions and policy blocks
 ```
 
+A step of a trace says which tool was called, with which parameters, whether
+it worked and how long it took. It does not keep what the tool returned,
+only `result_chars` (the size of the whole result, before any cut) and
+`result_hash` (a short hash of it): two steps with the same tool, parameters
+and hash read the same thing twice. Both are `None` in traces written before
+they existed and in the block steps of `tool_mode="long_run"`.
+
 The components behind them are public too: `kernel.memory`, `kernel.knowledge`,
 `kernel.workspaces` and `kernel.context_assembler`.
 
