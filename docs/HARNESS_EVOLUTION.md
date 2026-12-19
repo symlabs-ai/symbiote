@@ -264,7 +264,7 @@ if change.distinguishable:
 
 Both count each task once, by the mean of its runs, and resample tasks:
 repeating a task narrows the estimate of that task, not the uncertainty of
-having picked these tasks. `tests/benchmark/` has a set of 20 tasks graded by
+having picked these tasks. `tests/benchmark/` has a set of 24 tasks graded by
 outcome and a command that runs it against a real model.
 
 ### Code Example

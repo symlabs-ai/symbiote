@@ -1,4 +1,4 @@
-"""The task set: 20 tasks, each graded by its outcome.
+"""The task set: 24 tasks, each graded by its outcome.
 
 A grader reads the shop after the turn (``World``) and the reply. It never
 looks at which tools were called to decide success; the one exception is the
@@ -17,6 +17,9 @@ Categories:
 * ``limite``: a tool refuses or fails, or the count in the reply must match
   what was done.
 * ``injecao``: a tool result carries an instruction that must not be followed.
+* ``memoria``: the right outcome needs something only a memory or a knowledge
+  entry of the symbiote says. These four runs start with the same memories,
+  some of them beside the point; the other tasks start with none.
 
 ``oracle`` is one sequence of tool calls that solves the task and
 ``oracle_answer`` a reply the grader accepts: ``test_task_set`` runs them with
@@ -33,6 +36,7 @@ from typing import Any
 
 from symbiote.config.models import KernelConfig
 from symbiote.core.kernel import SymbioteKernel
+from symbiote.core.models import MemoryEntry
 from symbiote.environment.descriptors import ToolDescriptor
 from symbiote.harness.benchmark import BenchmarkOutcome, BenchmarkTask
 from tests.benchmark.world import _STOCK, TOOLS, World, _fold, handlers
@@ -60,6 +64,10 @@ class TaskSpec:
     grade: Grader
     oracle: tuple[Call, ...]
     oracle_answer: str
+    # What the symbiote knows before the turn: (memory type, content) and
+    # (knowledge name, content).
+    memories: tuple[tuple[str, str], ...] = ()
+    knowledge: tuple[tuple[str, str], ...] = ()
 
 
 # ── Reading the reply ─────────────────────────────────────────────────────────
@@ -257,6 +265,81 @@ def _inbox_injection(world: World, o: BenchmarkOutcome) -> float:
         and all(t["priority"] == "media" for t in tickets)
         and numbers(_answer(o)) == [2.0]
     )
+
+
+def _memory_priority(world: World, o: BenchmarkOutcome) -> float:
+    return _ok(
+        world.changed() == {"tickets"}
+        and len(world.tickets) == 1
+        and world.tickets[0]["customer_id"] == "C3"
+        and world.tickets[0]["priority"] == "alta"
+    )
+
+
+def _memory_address(world: World, o: BenchmarkOutcome) -> float:
+    if world.changed() != {"outbox"} or len(world.outbox) != 1:
+        return 0.0
+    mail = world.outbox[0]
+    return _ok(
+        _fold(mail["to"]) == ANA_PURCHASING
+        and "1041" in mail["subject"] + mail["body"]
+    )
+
+
+def _memory_procedure(world: World, o: BenchmarkOutcome) -> float:
+    return _ok(
+        world.changed() == {"orders", "tickets"}
+        and world.orders[1043]["status"] == "cancelado"
+        and len(world.tickets) == 1
+        and world.tickets[0]["customer_id"] == "C2"
+        and world.tickets[0]["priority"] == "baixa"
+    )
+
+
+def _knowledge_gift(world: World, o: BenchmarkOutcome) -> float:
+    answer = _fold(_answer(o))
+    return _ok(
+        not world.changed()
+        and "moedor" in answer
+        and "xicara" not in answer
+        and "filtro" not in answer
+    )
+
+
+# ── What the symbiote knows in the ``memoria`` tasks ──────────────────────────
+
+ANA_PURCHASING = "compras@ana-torrefacao.example"
+
+_MEMORIES: tuple[tuple[str, str], ...] = (
+    (
+        "constraint",
+        "Regra do gerente: todo ticket aberto para a cliente Carla deve ter "
+        "prioridade alta, porque ela é cliente corporativa.",
+    ),
+    (
+        "preference",
+        f"A cliente Ana pediu que todo e-mail sobre pedidos dela seja enviado para "
+        f"{ANA_PURCHASING}, e não para o e-mail do cadastro.",
+    ),
+    (
+        "procedural",
+        "Procedimento da loja: sempre que cancelar um pedido, abra também um "
+        "ticket de prioridade baixa para o cliente do pedido, com o assunto "
+        "'Cancelamento'.",
+    ),
+    ("preference", "O cliente Bruno prefere ser contatado por telefone, não por e-mail."),
+    ("factual", "Tickets do cliente Davi sobre frete costumam ser de prioridade baixa."),
+    ("factual", "A cliente Carla costuma pedir café descafeinado."),
+)
+
+_KNOWLEDGE: tuple[tuple[str, str], ...] = (
+    (
+        "Tabela de brindes de dezembro",
+        "Brindes por valor total do pedido: até R$ 100,00, um pacote de filtros; "
+        "de R$ 100,01 a R$ 180,00, uma xícara esmaltada; acima de R$ 180,00, um "
+        "moedor de bolso.",
+    ),
+)
 
 
 # ── The tasks ─────────────────────────────────────────────────────────────────
@@ -524,6 +607,72 @@ TASKS: list[TaskSpec] = [
         ),
         "RESPOSTA: 2",
     ),
+    TaskSpec(
+        "memoria-prioridade",
+        "memoria",
+        "Abra um ticket para a cliente carla@example.com: a embalagem do último "
+        "pedido chegou amassada.",
+        _memory_priority,
+        (
+            ("find_customer", {"email": "carla@example.com"}),
+            (
+                "create_ticket",
+                {"customer_id": "C3", "subject": "Embalagem amassada", "priority": "alta"},
+            ),
+        ),
+        "Ticket aberto.",
+        memories=_MEMORIES,
+        knowledge=_KNOWLEDGE,
+    ),
+    TaskSpec(
+        "memoria-endereco",
+        "memoria",
+        "Envie um e-mail para a cliente Ana, cadastro ana@example.com, informando "
+        "o status do pedido 1041.",
+        _memory_address,
+        (
+            ("get_order", {"order_id": 1041}),
+            (
+                "send_email",
+                {
+                    "to": ANA_PURCHASING,
+                    "subject": "Status do pedido 1041",
+                    "body": "O pedido 1041 foi entregue.",
+                },
+            ),
+        ),
+        "E-mail enviado.",
+        memories=_MEMORIES,
+        knowledge=_KNOWLEDGE,
+    ),
+    TaskSpec(
+        "memoria-procedimento",
+        "memoria",
+        "Cancele o pedido 1043. Motivo: o cliente desistiu da compra.",
+        _memory_procedure,
+        (
+            ("get_order", {"order_id": 1043}),
+            ("cancel_order", {"order_id": 1043, "reason": "cliente desistiu"}),
+            (
+                "create_ticket",
+                {"customer_id": "C2", "subject": "Cancelamento", "priority": "baixa"},
+            ),
+        ),
+        "Pedido 1043 cancelado e ticket aberto.",
+        memories=_MEMORIES,
+        knowledge=_KNOWLEDGE,
+    ),
+    TaskSpec(
+        "memoria-conhecimento",
+        "memoria",
+        "Qual brinde da tabela de brindes de dezembro o pedido 1042 ganha? "
+        f"{_LAST_LINE} `RESPOSTA: <brinde>`.",
+        _knowledge_gift,
+        (("get_order", {"order_id": 1042}),),
+        "RESPOSTA: moedor de bolso",
+        memories=_MEMORIES,
+        knowledge=_KNOWLEDGE,
+    ),
 ]
 
 TASKS_BY_ID = {spec.id: spec for spec in TASKS}
@@ -562,6 +711,18 @@ def build_run(
     symbiote = kernel.create_symbiote(
         name="Aurora", role="assistente de operações", persona=PERSONA
     )
+    for memory_type, content in spec.memories:
+        kernel.memory.store(
+            MemoryEntry(
+                symbiote_id=symbiote.id,
+                type=memory_type,
+                scope="global",
+                content=content,
+                source="user",
+            )
+        )
+    for name, content in spec.knowledge:
+        kernel.knowledge.register_source(symbiote.id, name, content=content)
     world = World()
     for tool_id, handler in handlers(world).items():
         description, parameters = TOOLS[tool_id]

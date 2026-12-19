@@ -52,6 +52,9 @@ CONDITIONS: dict[str, dict[str, dict[str, Any]]] = {
         "provider_options": _CACHE,
         "kernel": {"loop_compaction_rounds": None},
     },
+    # Memories, knowledge and the host's context before the user message
+    # instead of in the system prompt. Only the ``memoria`` tasks have any.
+    "contexto-no-usuario": {"kernel": {"turn_context": "user"}},
 }
 
 _RESPONSE_CHARS = 4000

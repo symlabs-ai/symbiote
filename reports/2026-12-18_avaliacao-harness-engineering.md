@@ -386,3 +386,38 @@ Medição offline, em cópias dos dois bancos locais, com modelo falso: para cad
 - **O ponto de cache precisa ficar antes das memórias.** Há dois caminhos: o Symbiote tirar do prompt de sistema o que varia (contexto do host, memórias e conhecimento), ou o gateway aceitar a marca por bloco.
 
 Limites: são dois bancos locais, sem o contexto que o host injeta por turno. Com o `context_budget` padrão de 4.000 tokens, a persona do SymTalk ocupa o orçamento sozinha, as memórias são cortadas e o prompt fica idêntico nas 15 sessões; não sei qual orçamento o host usa.
+
+### Prompt de sistema fixo: a opção `turn_context` e o que ela muda
+
+`KernelConfig(turn_context="user")` leva o contexto do host, as memórias e o conhecimento para um bloco antes da mensagem do usuário. O padrão não muda.
+
+**O prompt de sistema fica idêntico entre sessões.** A mesma medição dos dois bancos locais, com a opção ligada:
+
+| Banco | Prompts distintos em 15 sessões, padrão | Com `turn_context="user"` |
+| --- | --- | --- |
+| SymTalk | 12 | 1 |
+| demo | 9 | 1 |
+
+**O comportamento do modelo não mudou de forma detectável.** O benchmark ganhou quatro tarefas que só se resolvem com o que o symbiote sabe: uma regra do gerente, uma preferência de cliente, um procedimento e uma tabela de conhecimento, entre memórias que não vêm ao caso. Dez repetições por tarefa e condição, 80 execuções, todas em `claude-sonnet-5-5`. Dados em `reports/2026-12-18_benchmark/memoria.jsonl` e `resumo-memoria.txt`.
+
+| Tarefa | Memória no prompt de sistema | Memória na mensagem do usuário |
+| --- | --- | --- |
+| `memoria-prioridade` | 10 de 10 | 10 de 10 |
+| `memoria-endereco` | 10 de 10 | 10 de 10 |
+| `memoria-procedimento` | 10 de 10 | 9 de 10 |
+| `memoria-conhecimento` | 10 de 10 | 10 de 10 |
+
+- **A diferença é de 2,5 pontos, com intervalo de 95% entre -7,5 e 0.** Com quatro tarefas o teste só enxergaria uma queda grande.
+- **A única falha não foi memória ignorada.** O modelo cancelou o pedido e depois escreveu uma chamada a `search_memories` num formato que o protocolo de texto não reconhece (`<invoke name=...>`). O kernel tomou esse texto como resposta final e o turno acabou sem o ticket. É um defeito do protocolo `legacy_text_v1`, que também pode acontecer com a memória no prompt de sistema; não dá para atribuí-lo à opção com uma ocorrência.
+- **Nas outras 39 execuções com a opção, o modelo seguiu a memória**, inclusive na tarefa em que ela contraria o e-mail escrito no pedido.
+
+**O histórico de uma sessão também só reaproveita o prompt de sistema.** O kernel põe o contexto de execução (data e sessão) na mensagem atual e o host reenvia o histórico como foi gravado, sem esse bloco. A primeira mensagem do turno anterior chega diferente do que foi enviado, e o prefixo deixa de bater logo depois do prompt de sistema. O ponto de cache no fim do prompt de sistema é, portanto, o que vale também entre turnos.
+
+O ganho de custo entre sessões continua sem medida: depende de o gateway colocar o ponto de cache no fim do prompt de sistema, o pedido 1, que ficou suspenso até esta opção existir.
+
+### `reasoning_effort`
+
+O adapter do SymGateway passou a repassar `reasoning_effort`. Sondagem no gateway local, com a correção por perna:
+
+- **`reasoning_effort` é aceito nas duas pernas**, Anthropic e OpenAI, com os cinco valores (`low`, `medium`, `high`, `xhigh`, `max`). Numa pergunta simples, só `xhigh` e `max` produziram tokens de raciocínio, nas duas.
+- **`output_config.effort` em `provider_options` é recusado na perna OpenAI** (400). É o que o SymCoder envia hoje.
