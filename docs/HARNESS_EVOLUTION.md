@@ -225,7 +225,47 @@ Run automated benchmark tasks to validate symbiote behavior before and after har
 |----------|---------------|
 | `tool_called` | Were the expected tools called? Score = matched / expected |
 | `param_match` | Were the expected parameters passed? Score = matched / expected |
+| `outcome` | A grading function `(BenchmarkOutcome) -> float` over what the turn produced |
 | `custom` | A custom grading function `(trace) -> float` |
+
+`tool_called` and `param_match` say how the turn went, not whether it worked.
+An `outcome` grader receives the reply (`outcome.text`), the tool calls
+(`outcome.steps`), why the loop stopped (`outcome.stop_reason`) and the token
+usage. It usually closes over the state the task's tools changed, so it checks
+the result itself:
+
+```python
+orders = {"42": "pending"}
+kernel.tool_gateway.register_descriptor(cancel_descriptor, lambda p: orders.update({p["id"]: "cancelled"}))
+
+BenchmarkTask(
+    id="cancel-42",
+    description="Cancel order 42",
+    grading="outcome",
+    outcome_grader=lambda outcome: 1.0 if orders["42"] == "cancelled" else 0.0,
+)
+```
+
+### Repeated runs
+
+One run of a task says little: results vary between runs. Run each task
+several times, with fresh state each time, and pass all the `BenchmarkResult`s
+to `summarize` (mean score with a confidence interval) or to `compare_paired`
+(two configurations, task by task):
+
+```python
+from symbiote.harness.benchmark import compare_paired, summarize
+
+summary = summarize(results_a)                   # mean, ci_low, ci_high, pass_rate
+change = compare_paired(results_a, results_b)    # difference = b - a, with its interval
+if change.distinguishable:
+    print(f"B changes the score by {change.difference:+.2f}")
+```
+
+Both count each task once, by the mean of its runs, and resample tasks:
+repeating a task narrows the estimate of that task, not the uncertainty of
+having picked these tasks. `tests/benchmark/` has a set of 20 tasks graded by
+outcome and a command that runs it against a real model.
 
 ### Code Example
 

@@ -5,6 +5,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/)
 
 ## [Unreleased]
 
+### Novas funcionalidades
+
+- feat(harness): o `BenchmarkRunner` avalia pelo resultado. `BenchmarkTask(grading="outcome", outcome_grader=...)` recebe um `BenchmarkOutcome` (a resposta, as chamadas de tool, o motivo da parada e o uso de tokens) e normalmente confere o estado que as tools da tarefa alteraram. `summarize` e `compare_paired` recebem os resultados de execuções repetidas e devolvem a média com intervalo de confiança e a diferença entre duas configurações, tarefa a tarefa. `BenchmarkResult` ganhou `stop_reason`, `response`, `llm_calls` e `total_tokens`. `tests/benchmark/` traz 20 tarefas avaliadas por resultado e o comando que as roda contra um modelo real (`python -m tests.benchmark.run`), fora da suíte.
+
+### Correções
+
+- fix(harness): o `BenchmarkRunner` lia `kernel._last_trace`, atributo que o kernel não tem mais, e por isso toda tarefa `tool_called` ou `param_match` recebia nota zero contra um kernel real. Agora ele usa `kernel.turn()` e o trace gravado em `execution_traces`. A sessão da tarefa é fechada mesmo quando o turno falha.
+
 ## [v0.8.24] - 2026-11-24
 
 ### Novas funcionalidades
