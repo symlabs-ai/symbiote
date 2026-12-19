@@ -12,6 +12,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/)
 
 ### Correções
 
+- fix(symgateway): com `prompt_caching` ligado no symbiote e nenhum `cache_control` em `provider_options`, o adapter do SymGateway registra um WARNING, uma vez por processo. A opção nunca chegou ao provedor por esse adapter, e nada dizia isso ao host. O adapter não liga o cache sozinho porque uma rota para um provedor que não aceita `cache_control` recusa a chamada.
 - fix(harness): o `BenchmarkRunner` lia `kernel._last_trace`, atributo que o kernel não tem mais, e por isso toda tarefa `tool_called` ou `param_match` recebia nota zero contra um kernel real. Agora ele usa `kernel.turn()` e o trace gravado em `execution_traces`. A sessão da tarefa é fechada mesmo quando o turno falha.
 
 ## [v0.8.24] - 2026-11-24

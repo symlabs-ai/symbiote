@@ -10,9 +10,11 @@ provider that serves each one.
 from __future__ import annotations
 
 import json
+import logging
 
 import httpx
 
+from symbiote.adapters.llm import symgateway
 from symbiote.adapters.llm.symgateway import SymGatewayLLMAdapter
 
 MESSAGES = [{"role": "user", "content": "oi"}]
@@ -142,3 +144,31 @@ def test_a_copys_options_are_its_own() -> None:
     aux.provider_options["output_config"] = {"effort": "low"}
 
     assert main.provider_options == CACHE
+
+
+def test_prompt_caching_without_a_cache_option_is_said_once(caplog, monkeypatch) -> None:
+    monkeypatch.setattr(symgateway, "_prompt_caching_warned", False)
+    gw = FakeGateway()
+    llm = make(gw)
+
+    with caplog.at_level(logging.WARNING, logger=symgateway.__name__):
+        llm.complete(MESSAGES, config={"prompt_caching": True})
+        llm.complete(MESSAGES, config={"prompt_caching": True})
+
+    warnings = [r for r in caplog.records if "prompt_caching" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "provider_options" in warnings[0].getMessage()
+    # The option alone asks the provider for nothing: the body is unchanged.
+    assert gw.body() == {"model": "claude-y", "messages": MESSAGES}
+
+
+def test_prompt_caching_with_the_cache_option_says_nothing(caplog, monkeypatch) -> None:
+    monkeypatch.setattr(symgateway, "_prompt_caching_warned", False)
+    gw = FakeGateway()
+    llm = make(gw, provider_options=CACHE)
+
+    with caplog.at_level(logging.WARNING, logger=symgateway.__name__):
+        llm.complete(MESSAGES, config={"prompt_caching": True})
+
+    assert not [r for r in caplog.records if "prompt_caching" in r.getMessage()]
+    assert gw.body()["provider_options"] == CACHE

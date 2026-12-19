@@ -414,6 +414,12 @@ llm.complete(messages, config={"provider_options": {"output_config": {"effort": 
 - `models()` returns the entries of `GET /v1/models` as the gateway sends
   them, of every service type; `list_models()` is still the ids of the LLM
   ones.
+- The symbiote's `prompt_caching` option does not reach the provider through
+  this adapter: with the gateway the cache is asked for with `cache_control`
+  in `provider_options`, as above. The adapter does not set it by itself
+  because it cannot tell which provider will serve a call, and a route to a
+  provider that does not take the option refuses the call. A call with
+  `prompt_caching` on and no `cache_control` logs one WARNING per process.
 
 ---
 

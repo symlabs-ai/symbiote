@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
@@ -65,6 +66,8 @@ from symbiote.environment.descriptors import (
     LLMResponse,
     ReasoningDelta,
 )
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://symgateway.symlabs.ai"
 SESSION_HEADER = "X-SymGateway-Session-Id"
@@ -366,6 +369,8 @@ class SymGatewayLLMAdapter:
         options = {**self.provider_options, **(own if isinstance(own, Mapping) else {})}
         if options:
             body["provider_options"] = options
+        if asked.get("prompt_caching") and "cache_control" not in options:
+            _warn_prompt_caching_unused()
         if self._streaming:
             body["stream"] = True
             body["stream_options"] = {"include_usage": True}
@@ -594,6 +599,32 @@ def _read_stream(
         # block leaves the objective, provider and request id unknown.
         completion["symgateway"] = gateway
     yield "done", completion
+
+
+_prompt_caching_warned = False
+
+
+def _warn_prompt_caching_unused() -> None:
+    """Once per process: the symbiote's ``prompt_caching`` asked for a cache
+    this adapter did not ask the provider for.
+
+    The adapter does not turn the option into ``cache_control`` by itself:
+    it cannot tell which provider will serve the call (an Objective chooses
+    the model), and a route to a provider that does not take the option
+    refuses the call.
+    """
+    global _prompt_caching_warned
+    if _prompt_caching_warned:
+        return
+    _prompt_caching_warned = True
+    logger.warning(
+        "prompt_caching is on for this symbiote, but the SymGateway adapter "
+        "sent no cache option: with the gateway the prompt cache is asked "
+        "for in provider_options, for example "
+        "{'cache_control': {'type': 'ephemeral'}} on an adapter whose model "
+        "is served by Anthropic (see 'Provider options' in "
+        "docs/HOST_INTEGRATION.md)."
+    )
 
 
 def _wire_message(message: dict[str, Any]) -> dict[str, Any]:

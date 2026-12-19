@@ -151,7 +151,7 @@ All fields can be set via `kernel.environment.configure(symbiote_id=..., field=v
 | `tool_loading` | `str` | `"full"` | `full\|index\|semantic` | How tool schemas appear in the prompt |
 | `tool_mode` | `str` | `"brief"` | `instant\|brief\|long_run\|continuous` | Execution mode (see below) |
 | `tool_loop` | `bool` | `True` | -- | (Deprecated) Derived from `tool_mode` |
-| `prompt_caching` | `bool` | `False` | -- | Enable LLM prompt cache breakpoints |
+| `prompt_caching` | `bool` | `False` | -- | Enable LLM prompt cache breakpoints (forge_llm Anthropic adapter; with SymGateway use the adapter's `provider_options`) |
 | `memory_share` | `float` | `0.40` | 0.0-1.0 | Fraction of budget for memories |
 | `knowledge_share` | `float` | `0.25` | 0.0-1.0 | Fraction of budget for knowledge |
 | `max_tool_iterations` | `int` | `10` | 1-50 | Max tool loop iterations |

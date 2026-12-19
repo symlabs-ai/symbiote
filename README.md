@@ -197,6 +197,10 @@ kernel.hooks.add(AuditHook())
 kernel.environment.configure(symbiote_id=bot.id, prompt_caching=True)
 ```
 
+This option is read by the forge_llm Anthropic adapter. With the SymGateway
+adapter, ask for the cache with `provider_options` instead (see "Provider
+options" in `docs/HOST_INTEGRATION.md`).
+
 ### Message Bus (channel integration with streaming)
 
 ```python

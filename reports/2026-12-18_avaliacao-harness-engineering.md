@@ -326,7 +326,7 @@ Mesmo conjunto de 20 tarefas, kernel padrão, com e sem cache, duas repetições
 - **Um turno de uma chamada só fica 25% mais caro.** Ele grava o prompt e nunca o lê.
 - **A latência não mudou.**
 
-**O prompt fixo não é reaproveitado entre sessões.** Todas as 40 execuções com cache gravaram de novo cerca de 5,2 mil tokens, embora o prompt de sistema seja idêntico entre elas (conferido offline: mesmo texto, 12.525 caracteres). O Symbiote faz a parte dele: o prompt de sistema é estável e o contexto de execução, com data e sessão, vai na mensagem do usuário. O que falta é um ponto de cache no fim do prompt de sistema; com um único ponto no fim da requisição, cada sessão nova grava tudo outra vez. Onde esse ponto é colocado é decisão do gateway ou do que o adapter envia, e não investiguei qual dos dois.
+**O prompt fixo não é reaproveitado entre sessões.** Todas as 40 execuções com cache gravaram de novo cerca de 5,2 mil tokens, embora o prompt de sistema seja idêntico entre elas (conferido offline: mesmo texto, 12.525 caracteres). O Symbiote faz a parte dele: o prompt de sistema é estável e o contexto de execução, com data e sessão, vai na mensagem do usuário. O que falta é um ponto de cache no fim do prompt de sistema; com um único ponto no fim da requisição, cada sessão nova grava tudo outra vez. As sondagens abaixo confirmam isso e mostram que só o gateway pode colocar esse ponto.
 
 Se o prompt fixo fosse lido do cache entre sessões, a entrada equivalente deste lote cairia para perto de 92 mil tokens, 87% abaixo do total sem cache. É uma estimativa por conta, não uma medida.
 
@@ -337,6 +337,24 @@ Dois limites:
 
 ### O que muda nas recomendações
 
-- **Nova, de correção:** fazer o adapter do SymGateway honrar `prompt_caching`, ou documentar que a opção só vale para o adapter do `forge_llm`.
+- **Nova, de correção:** fazer o adapter do SymGateway honrar `prompt_caching`, ou documentar que a opção só vale para o adapter do `forge_llm`. Feita na forma de aviso e documentação; ver a seção seguinte.
 - **Recomendação 5 (cache):** medida. Ligar o cache vale para symbiotes de turnos com várias rodadas; o ganho maior, o reaproveitamento do prompt fixo entre sessões, depende de um ponto de cache no prompt de sistema.
-- **Nova, de rastreamento:** gravar tamanho e hash do resultado de cada chamada de tool no trace, para que releitura e perda por compactação possam ser medidas em uso real.
+- **Nova, de rastreamento:** gravar tamanho e hash do resultado de cada chamada de tool no trace, para que releitura e perda por compactação possam ser medidas em uso real. Feita; ver a seção seguinte.
+
+### Sondagens no gateway e o que foi implementado
+
+Três sondagens no SymGateway local, feitas depois do lote, decidiram o que cabia mudar no Symbiote.
+
+| Sondagem | Resultado |
+| --- | --- |
+| Duas sessões com o mesmo prompt de sistema de 10 mil tokens e perguntas diferentes, com `cache_control` em `provider_options` | A segunda sessão gravou 10.475 tokens e leu 0 |
+| Ponto de cache no próprio bloco do prompt de sistema, sem `provider_options` | Nenhuma gravação e nenhuma leitura: o gateway descarta a marca |
+| `cache_control` em `provider_options` numa rota servida pela OpenAI (Objectives `testing` e `coding`) | As 4 chamadas com a opção foram recusadas (400, SG-010); as 4 sem a opção passaram |
+
+O que isso decide:
+
+- **O reaproveitamento entre sessões depende do gateway.** O adapter não consegue marcar o prompt de sistema. O pedido ao gateway é colocar um ponto de cache no fim do prompt de sistema quando `cache_control` está ligado, ou respeitar a marca por bloco.
+- **O adapter não deve ligar o cache sozinho.** Ele não sabe qual provedor vai servir a chamada, porque um Objective escolhe o modelo, e uma rota OpenAI recusa a opção. Por isso `prompt_caching` não foi mapeado para `cache_control`. O adapter passou a registrar um aviso, uma vez por processo, quando a opção está ligada e nenhum `cache_control` foi enviado, e a documentação diz onde o cache se liga. Se o gateway passar a ignorar `cache_control` nos provedores que não o aceitam, o mapeamento direto fica seguro.
+- **O trace passou a gravar `result_chars` e `result_hash` em cada passo.** O conteúdo continua fora. Dois passos com a mesma tool, os mesmos parâmetros e o mesmo hash são uma releitura; hash diferente é observação nova. O executor do benchmark grava os dois campos em cada execução.
+
+A mensagem de erro SG-010 das chamadas recusadas diz que a conta principal da rota está em recuperação. Não sei se esse estado já existia ou se as chamadas recusadas o causaram; as chamadas sem a opção continuaram passando depois.
