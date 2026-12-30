@@ -5,6 +5,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/)
 
 ## [Unreleased]
 
+## [v0.8.25] - 2026-12-30
+
 ### Novas funcionalidades
 
 - feat(symgateway): `map_prompt_caching=True` no adapter converte `prompt_caching=True` em `provider_options.cache_control` efêmero quando o host não fornece essa chave. O mapeamento é opt-in e requer SymGateway 0.40.64 ou um backport verificado do filtro por tentativa.
